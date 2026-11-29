@@ -8,7 +8,20 @@ and 46 ordered patches: native-only, prelink skipped, no 20F66 donor kexts.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS boot.
 
-## Current checkpoint — 2026-11-21
+## Current checkpoint — 2026-11-30
+
+The latest G0345D USB-function diagnostic (V115) starts, but its first EP0 OUT
+`SetEpConfig` command remains active (`CMDACT=1`, `DALEPENA=0`). USB2 PHY bit 8
+was already clear after `Start`; no PHY write was needed. The host did not
+enumerate the function, `USB CONFIGURED` was not displayed, and no RAM test
+payload was sent. This does not identify the DWC3 completion failure. See the
+[sanitized V115 EP0 result](docs/bringup/usb-ep0-v115-20261129.md).
+
+This USB-function test is separate from XNU bring-up and does not advance the
+official Stage 5 checkpoint below. The V115 firmware image and original test
+photo are intentionally not part of this source publication.
+
+## XNU checkpoint — 2026-11-21
 
 Official Stage 5 (kernel entry through platform expert) remains in progress,
 after early PE return and within WFE/clock initialization. Earlier evidence

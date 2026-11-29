@@ -14,6 +14,12 @@ packaging and UEFI guides linked from README.md.
 - Current evidence reaches Stage 5 after early PE return, within WFE/clock
   initialization. v10 passed host checks and awaits temporary device testing.
   Do not claim a trap PC, confirmed zero-clock cause, full Stage 5 or iOS boot.
+- Separate USB-function evidence (V115, 2026-11-29) shows the first EP0 OUT
+  SetEpConfig command still active with DALEPENA=0 even though USB2 PHY bit 8
+  was clear after Start. No enumeration or RAM receive succeeded. Continue
+  from frozen V115 with read-only command/core-state capture; do not add
+  KEEP_CONNECT, RUN_STOP, PHY or other connection writes without new evidence.
+  Never send RAM data unless the device explicitly shows USB CONFIGURED.
 - Source publication does not authorize builds, image generation, device reboot
   or tests. Future authorized tests use fastboot boot only; never flash.
 - Preserve FD base 0x91700000 and size 0x600000, kernel_size 54773873 and fixed

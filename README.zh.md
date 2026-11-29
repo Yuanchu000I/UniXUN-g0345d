@@ -7,7 +7,18 @@
 仍为 native-only / skip-prelink，无 20F66 donor kext。这是实验性源码预发布，
 不是可安装的 iOS 发行版，也没有完成完整 iOS 启动。
 
-## 当前边界：2026-11-21
+## 最新 USB 诊断：2026-11-30
+
+最新 G0345D USB 功能诊断 V115 可以启动，但首个 EP0 OUT
+`SetEpConfig` 命令持续处于 active（`CMDACT=1`、`DALEPENA=0`）。`Start` 后
+USB2 PHY bit 8 已清零，本次无需写 PHY。主机没有枚举该 USB 功能，设备未显示
+`USB CONFIGURED`，因此没有发送 RAM 测试数据。现有结果尚未查明 DWC3 命令未完成
+的原因。见[脱敏的 V115 EP0 记录](docs/bringup/usb-ep0-v115-20261129.md)。
+
+这次 USB 功能诊断与 XNU 启动阶段分开记录，不代表官方阶段 5 有进展。固件镜像和
+原始测试照片不纳入本源码发布。
+
+## XNU 阶段边界：2026-11-21
 
 官方阶段 5（内核入口到平台专家）仍在进行，细分在早期 PE 初始化返回后的
 WFE/时钟初始化。UEFI、菜单、payload 与 DarwinBoot 交接已有既往证据；

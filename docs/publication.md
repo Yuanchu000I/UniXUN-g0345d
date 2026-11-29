@@ -6,6 +6,11 @@ evidence, not binaries or an installable system. Current execution remains
 Stage 5 after early PE return in WFE/clock initialization; v10 passed host
 checks and awaits temporary device testing.
 
+The latest separate USB-function result is recorded in the
+[sanitized V115 EP0 summary](bringup/usb-ep0-v115-20261129.md). The host did not
+enumerate the function, and no payload was sent. This diagnostic does not
+change the XNU Stage 5 status.
+
 | Requirement | State in this export |
 | --- | --- |
 | Board/record | Format 2 / format 1, G0345D/MSM8996/ios-16.5-20F66 |

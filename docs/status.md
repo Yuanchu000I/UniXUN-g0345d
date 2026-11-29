@@ -1,11 +1,17 @@
 # G0345D port status
 
-Updated 2026-11-21. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+Updated 2026-11-30. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0. Current diagnostics use native-only XNU 8796.121.2,
 46 patches, skipped prelink and no 20F66 donor kexts. No complete iOS system
 boot or qualified userland has been demonstrated.
 
 ## Current Stage 5 checkpoint
+
+The separate USB-function diagnostic V115 starts but its first EP0 OUT
+`SetEpConfig` command remains active, with `DALEPENA=0`. USB2 PHY bit 8 was
+clear after `Start`; the host did not enumerate the function and no RAM data
+was sent. This does not explain the DWC3 command stall and does not advance
+XNU Stage 5. See the [V115 EP0 summary](bringup/usb-ep0-v115-20261129.md).
 
 The official seven-stage process remains in Stage 5 (kernel entry through
 platform expert), after early PE return and within WFE/clock initialization.
