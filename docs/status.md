@@ -5,6 +5,14 @@ Updated 2026-11-30. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 46 patches, skipped prelink and no 20F66 donor kexts. No complete iOS system
 boot or qualified userland has been demonstrated.
 
+## Companion firmware checkpoint: stage30
+
+The local companion firmware tree now has a host verified G0345D stage30
+candidate with an early APSS watchdog recovery window in the actual PrePi entry
+path. The sanitized record is in the [stage30 report](bringup/stage30-early-watchdog-20261130.md).
+It preserves the volatile `fastboot boot` boundary. No device execution, XNU
+entry, automatic reset, or iOS userspace result is claimed for this checkpoint.
+
 ## Current Stage 5 checkpoint
 
 The separate USB-function diagnostic V115 starts but its first EP0 OUT
