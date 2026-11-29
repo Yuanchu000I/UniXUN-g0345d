@@ -17,8 +17,18 @@ Independent readback preserved the Android-v0 container, outer DTB, 24 MiB FAT
 transport area, and the stage27 payload bytes. Final PrePi disassembly contains
 the expected watchdog MMIO sequence before relocation.
 
-This is a host verification record only. No firmware image or raw device data
-is published here. The device test has not been completed: XNU entry, watchdog
-reset, Android recovery, and iOS userspace startup remain unverified. Any
-future hardware test must use a volatile `fastboot boot` operation only; never
+The first guarded hardware test completed with a volatile `fastboot boot`
+operation. Fastboot accepted and booted the image; the device then disappeared
+from the host for about 25 seconds and returned as Android ADB. It remained
+online through the remaining observation window. No persistent partition was
+written.
+
+This recovery does not prove that the stage30 early watchdog fired. Its early
+window is 120-second bark / 180-second bite, while the observed return was
+about 25 seconds after boot. The reset or recovery cause is therefore
+unresolved. XNU entry, watchdog reset reason, and iOS userspace startup remain
+unverified. The sanitized structured record is in
+`docs/evidence/stage30-device-test-20261130.json`.
+
+Future hardware tests must use a volatile `fastboot boot` operation only; never
 use `fastboot flash` for this candidate.

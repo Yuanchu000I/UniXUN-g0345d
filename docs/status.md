@@ -9,9 +9,13 @@ boot or qualified userland has been demonstrated.
 
 The local companion firmware tree now has a host verified G0345D stage30
 candidate with an early APSS watchdog recovery window in the actual PrePi entry
-path. The sanitized record is in the [stage30 report](bringup/stage30-early-watchdog-20261130.md).
-It preserves the volatile `fastboot boot` boundary. No device execution, XNU
-entry, automatic reset, or iOS userspace result is claimed for this checkpoint.
+path. The first guarded volatile boot accepted the image, dropped the USB
+connection for about 25 seconds, and returned to Android ADB for the rest of
+the observation window. The [stage30 report](bringup/stage30-early-watchdog-20261130.md)
+and [structured device record](evidence/stage30-device-test-20261130.json)
+preserve the evidence boundary. The 25-second recovery is earlier than the
+120/180-second stage30 watchdog window, so its cause remains unresolved; XNU
+entry, watchdog reset reason, and iOS userspace are still unverified.
 
 ## Current Stage 5 checkpoint
 
