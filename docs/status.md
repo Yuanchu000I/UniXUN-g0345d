@@ -17,6 +17,14 @@ preserve the evidence boundary. The 25-second recovery is earlier than the
 120/180-second stage30 watchdog window, so its cause remains unresolved; XNU
 entry, watchdog reset reason, and iOS userspace are still unverified.
 
+## Next companion firmware checkpoint: stage31
+
+Stage31 is a host verified follow-up that adds three framebuffer checkpoints to
+the DarwinBoot handoff path: before the final ExitBootServices attempt, after
+ExitBootServices returns, and immediately before DarwinEnter. Its image and FD
+identities are recorded in the [stage31 report](bringup/stage31-xnu-boundary-watchdog-20261130.md).
+It remains a volatile `fastboot boot` candidate and has not been device-tested.
+
 ## Current Stage 5 checkpoint
 
 The separate USB-function diagnostic V115 starts but its first EP0 OUT
