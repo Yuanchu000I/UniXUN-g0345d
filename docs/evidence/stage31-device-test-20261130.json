@@ -1,0 +1,30 @@
+{
+  "stage": "stage31",
+  "date": "2026-11-30",
+  "target": "GREE G0345D / Qualcomm MSM8996",
+  "operation": "volatile fastboot boot",
+  "image_sha256": "bcfad7cb8f2ef1bd655c0e3688023f4fbbcab8a0ba17d6a7b684d84babc4db34",
+  "persistent_partitions_written": false,
+  "observed": {
+    "fastboot_boot": "success",
+    "adb_temporarily_disappeared": true,
+    "adb_returned": true,
+    "adb_return_observed_within_seconds": 15,
+    "adb_stayed_online_through_60_second_poll": true,
+    "fastboot_returned": false,
+    "bootreason": "unknown"
+  },
+  "screen_markers": {
+    "photo_received": false,
+    "red_before_exit_boot_services": "unobserved",
+    "yellow_after_exit_boot_services": "unobserved",
+    "green_before_darwin_enter": "unobserved"
+  },
+  "not_proven": {
+    "xnu_entry": true,
+    "watchdog_triggered": true,
+    "watchdog_reset_reason": true,
+    "ios_userspace": true
+  },
+  "interpretation": "The image booted and Android ADB returned quickly, then remained online. The cause of recovery is unresolved; no marker photo was received, and bootreason was unknown."
+}

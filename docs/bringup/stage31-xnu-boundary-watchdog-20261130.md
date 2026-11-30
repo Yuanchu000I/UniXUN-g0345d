@@ -16,6 +16,13 @@ Independent readback preserved the Android-v0 container, outer DTB, 24 MiB
 FAT transport area, and stage27 payload bytes. The final DarwinBoot disassembly
 contains the expected marker calls at rows 1380, 1430, and 1480 in order.
 
-This is a host-only candidate. It has not been tested on hardware, and it does
-not prove XNU entry or iOS userspace. If tested, use a volatile `fastboot boot`
-operation only; never use `fastboot flash`.
+The first guarded hardware test used only volatile `fastboot boot`. The image
+was accepted, the device briefly disappeared, and Android ADB returned within
+about 15 seconds and stayed online through the observation poll. The Android
+`ro.boot.bootreason` value was `unknown`; no screen photo was received, so all
+three new markers remain unobserved. This does not prove XNU entry, watchdog
+triggering, or iOS userspace. The sanitized result is in
+`docs/evidence/stage31-device-test-20261130.json`.
+
+Future tests must use a volatile `fastboot boot` operation only; never use
+`fastboot flash`.

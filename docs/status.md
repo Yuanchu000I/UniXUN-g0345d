@@ -21,9 +21,13 @@ entry, watchdog reset reason, and iOS userspace are still unverified.
 
 Stage31 is a host verified follow-up that adds three framebuffer checkpoints to
 the DarwinBoot handoff path: before the final ExitBootServices attempt, after
-ExitBootServices returns, and immediately before DarwinEnter. Its image and FD
-identities are recorded in the [stage31 report](bringup/stage31-xnu-boundary-watchdog-20261130.md).
-It remains a volatile `fastboot boot` candidate and has not been device-tested.
+ExitBootServices returns, and immediately before DarwinEnter. Its guarded
+volatile boot returned to Android ADB within about 15 seconds and stayed online,
+but no screen photo was received and `ro.boot.bootreason` was `unknown`. The
+[stage31 report](bringup/stage31-xnu-boundary-watchdog-20261130.md) and
+[sanitized device record](evidence/stage31-device-test-20261130.json) preserve
+the evidence boundary. XNU entry, watchdog triggering, and iOS userspace
+remain unverified.
 
 ## Current Stage 5 checkpoint
 
