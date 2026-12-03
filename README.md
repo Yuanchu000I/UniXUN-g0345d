@@ -60,6 +60,10 @@ ready-for-temporary-device-test; **v10 has not been device-tested**. See the
 
 - [diagnostics/ios16-20F66](diagnostics/ios16-20F66/README.md) contains the exact
   46-patch source series, public tools, pins, manifests and sanitized summaries.
+- The V160 build-tool delta is pinned to `Yuanchu000I/UniXNU` commit
+  `32c313bd7e5fd2d30ff10b96160d94194629cdc3`; its ArmCpu submodule is pinned
+  to `Yuanchu000I/ArmCpu` commit `6e835013609aa9ae74b00a61d2b5d0170b7b2c60`.
+  These preserve the reviewed source snapshot, not a clean standard release.
 - [The root iOS profile](docs/os-profile-proposal/ios-16.5-20F66/) remains a
   separate XNU 8796.101.5 proposal. It did not build v9/v10. Board and profile
   patch lists remain empty; that does not prevent an unpatched CLI build.

@@ -46,3 +46,15 @@ clean_package_verified = false
 "ci/fork/components.toml" = "9ee172ca033d2afd1cddd4cc1bad28387a3f07a2008acc4acc607891c8b8e9a2"
 "ci/LICENSE" = "5b1d3d911103cb0f41641ec0964c5ac1f7e229f57aa072b6ac38bae913a1307b"
 "scripts/package.sh" = "f7b8e3ea043058b9c61d5b45c32b8e7669a85737c89d55d404957c3b43ec4aab"
+
+[v160_tools]
+repository = "https://github.com/Yuanchu000I/UniXNU.git"
+branch = "codex/g0345d-v160-source"
+commit = "32c313bd7e5fd2d30ff10b96160d94194629cdc3"
+parent = "1e0d72a34b952eacdec1f90941c617bf45860b76"
+
+[v160_armcpu]
+repository = "https://github.com/Yuanchu000I/ArmCpu.git"
+branch = "codex/g0345d-gic-diagnostics"
+commit = "6e835013609aa9ae74b00a61d2b5d0170b7b2c60"
+parent = "d90e457b8392623853ec85c860feef546c767621"
