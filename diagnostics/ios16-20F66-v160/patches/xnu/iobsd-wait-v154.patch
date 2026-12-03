@@ -1,0 +1,136 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1954,7 +1954,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V99 ROOT", 0);
++		g0345d_batch_cell("G0345D XNU V154 ROOT WAIT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -2053,6 +2053,21 @@
+ }
+ 
+ 
++/* V154: root-wait diagnostics use the existing validated grid only.
++ * No sleep, allocation, service publication, timeout or root policy changes.
++ * The IOBSD waiter owns cells16..19 after bsd_autoconf completes. */
++void g0345d_root_wait_event(unsigned int step, uint64_t value);
++__attribute__((noinline)) void
++g0345d_root_wait_event(unsigned int step, uint64_t value)
++{
++ uint64_t counter = __builtin_arm_rsr64("CNTVCT_EL0");
++ uint64_t daif = __builtin_arm_rsr64("DAIF");
++ g0345d_gic_value("WAIT STEP", step, 16);
++ g0345d_gic_value("WAIT VALUE", value, 17);
++ g0345d_gic_value("WAIT CNTVCT", counter, 18);
++ g0345d_gic_value("WAIT DAIF", daif, 19);
++}
++
+ /* V40: latest root-device lookup state shares the BSD diagnostic grid. */
+ void g0345d_root_value(unsigned int state);
+ __attribute__((noinline)) void
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -109,10 +109,14 @@
+ thread_call_t corefile_open_call = NULL;
+ #endif
+ 
++extern "C" void g0345d_root_wait_event(unsigned int, uint64_t);
++
+ kern_return_t
+ IOKitBSDInit( void )
+ {
++	g0345d_root_wait_event(0x100U, 0);
+ 	IOService::publishResource("IOBSD");
++	g0345d_root_wait_event(0x101U, 1);
+ 
+ #if IOPOLLED_COREFILE
+ 	corefile_open_call = thread_call_allocate_with_options(IOOpenPolledCoreFile, NULL, THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+@@ -691,7 +695,12 @@
+ 	matching->setObject(gIOResourceMatchedKey, gIOBSDKey);
+ 
+ 	if (traceFirstRoot) { g0345d_root_value(2); }
++	if (traceFirstRoot) {
++		IOService *resources = IOService::getResourceService();
++		g0345d_root_wait_event(0x200U, resources && resources->getProperty(gIOBSDKey) ? 1 : 0);
++	}
+ 	service = IOService::waitForMatchingService(matching, 30ULL * kSecondScale);
++	if (traceFirstRoot) { g0345d_root_wait_event(0x201U, service ? 1 : 0); }
+ 	if (traceFirstRoot) { g0345d_root_value(service ? 3 : 4); }
+ 	if (service) {
+ 		OSSafeReleaseNULL(service);
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -6400,6 +6400,8 @@
+ 	return false;
+ }
+ 
++extern "C" void g0345d_root_wait_event(unsigned int, uint64_t);
++
+ IOService *
+ IOService::waitForMatchingServiceWithToken( OSDictionary * matching,
+     uint64_t timeout,
+@@ -6416,6 +6418,8 @@
+ 		return NULL;
+ 	}
+ 
++	const bool g0345dTraceRootWait = matching->getObject(gIOResourceMatchedKey) == gIOBSDKey;
++	if (g0345dTraceRootWait) { g0345d_root_wait_event(0x210U, timeout); }
+ 	result = NULL;
+ 	cancelArgs.ref = &result;
+ 	cancelArgs.canceled = false;
+@@ -6461,20 +6465,26 @@
+ 		    &cancelArgs);
+ 	}
+ 
++	if (g0345dTraceRootWait) { g0345d_root_wait_event(0x211U, 0); }
+ 	LOCKWRITENOTIFY();
++	if (g0345dTraceRootWait) { g0345d_root_wait_event(0x212U, 0); }
+ 	do{
+ 		if (cancelArgs.canceled) {
+ 			// token was already canceled, no need to wait or find services
+ 			break;
+ 		}
++		if (g0345dTraceRootWait) { g0345d_root_wait_event(0x213U, 0); }
+ 		result = (IOService *) copyExistingServices( matching,
+ 		    kIOServiceMatchedState, kIONotifyOnce );
++		if (g0345dTraceRootWait) { g0345d_root_wait_event(0x214U, result ? 1 : 0); }
+ 		if (result) {
+ 			break;
+ 		}
++		if (g0345dTraceRootWait) { g0345d_root_wait_event(0x215U, 0); }
+ 		notify = IOService::setNotification( gIOMatchedNotification, matching,
+ 		    &IOService::syncNotificationHandler, (void *) NULL,
+ 		    &result, priority );
++		if (g0345dTraceRootWait) { g0345d_root_wait_event(0x216U, notify ? 1 : 0); }
+ 		if (!notify) {
+ 			break;
+ 		}
+@@ -6482,13 +6492,17 @@
+ 			AbsoluteTime deadline;
+ 			nanoseconds_to_absolutetime(timeout, &deadline);
+ 			clock_absolutetime_interval_to_deadline(deadline, &deadline);
++			if (g0345dTraceRootWait) { g0345d_root_wait_event(0x217U, deadline); }
+ 			SLEEPNOTIFYTO(&result, deadline);
++			if (g0345dTraceRootWait) { g0345d_root_wait_event(0x218U, result ? 1 : 0); }
+ 		} else {
+ 			SLEEPNOTIFY(&result);
+ 		}
+ 	}while (false);
+ 
++	if (g0345dTraceRootWait) { g0345d_root_wait_event(0x219U, result ? 1 : 0); }
+ 	UNLOCKNOTIFY();
++	if (g0345dTraceRootWait) { g0345d_root_wait_event(0x21aU, result ? 1 : 0); }
+ 
+ 	if (checkInToken && cancellationHandler) {
+ 		checkInToken->removeCancellationHandler(cancellationHandler);
+@@ -6506,6 +6520,7 @@
+ 
+ 	OSSafeReleaseNULL(cancellationHandler);
+ 
++	if (g0345dTraceRootWait) { g0345d_root_wait_event(0x21bU, result ? 1 : 0); }
+ 	return result;
+ }
+ 

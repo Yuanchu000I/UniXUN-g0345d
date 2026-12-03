@@ -3,12 +3,27 @@
 [中文说明](README.zh.md) | [Porting record](porting.toml) | [Current status](docs/status.md)
 
 Experimental GREE G0345D (G3), Qualcomm MSM8996, targeting iPhone iOS 16.5
-build 20F66 / Darwin 22.5.0. Current diagnostic sources use XNU 8796.121.2
-and 46 ordered patches: native-only, prelink skipped, no 20F66 donor kexts.
+build 20F66 / Darwin 22.5.0. Current V160 diagnostic sources use XNU
+8796.121.2 and 151 ordered patches: native-only, prelink skipped, no 20F66
+donor kexts.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS boot.
 
-## Current checkpoint — 2026-11-30
+## Current checkpoint — 2026-12-03
+
+V160's supplemental device photograph confirms execution in XNU/BSD. Timer
+INTID27 entered and completed 35 sampled handler cycles; all 16 sticky
+thread-call daemon checkpoints were observed. The selected thread reached the
+pre-block checkpoint, but maintenance-tail checkpoints were not observed.
+This does not establish a root mount, userspace, a 30-second timeout, the
+exact hang/fault PC, or the cause of later Android recovery. See the
+[V160 source and evidence summary](diagnostics/ios16-20F66-v160/README.md).
+
+V160's device result is distinct from its host build and static audits. The
+151-patch stack is exported as a diagnostic snapshot; the root board/profile
+patch series remain empty, and no clean standard release is claimed.
+
+## Separate USB-function checkpoint — 2026-11-30
 
 The latest G0345D USB-function diagnostic (V115) starts, but its first EP0 OUT
 `SetEpConfig` command remains active (`CMDACT=1`, `DALEPENA=0`). USB2 PHY bit 8
@@ -21,7 +36,7 @@ This USB-function test is separate from XNU bring-up and does not advance the
 official Stage 5 checkpoint below. The V115 firmware image and original test
 photo are intentionally not part of this source publication.
 
-## XNU checkpoint — 2026-11-21
+## Earlier XNU checkpoint — 2026-11-21
 
 Official Stage 5 (kernel entry through platform expert) remains in progress,
 after early PE return and within WFE/clock initialization. Earlier evidence

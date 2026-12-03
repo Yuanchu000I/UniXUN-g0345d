@@ -1,0 +1,498 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -474,6 +474,8 @@
+  * of the tro_ucred field so that the uthread structure can be
+  * used like any other.
+  */
++extern void g0345d_bsd_step(unsigned int, boolean_t);
++
+ void
+ bsd_init(void)
+ {
+@@ -488,7 +490,9 @@
+ #endif
+ 
+ #if (DEVELOPMENT || DEBUG)
++	g0345d_bsd_step(0U, FALSE);
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
++	g0345d_bsd_step(0U, TRUE);
+ #endif
+ 
+ #define DEBUG_BSDINIT 0
+@@ -499,19 +503,28 @@
+ #define bsd_init_kprintf(x, ...)
+ #endif
+ 
++	g0345d_bsd_step(1U, FALSE);
+ 	throttle_init();
+-
++	g0345d_bsd_step(1U, TRUE);
++
++	g0345d_bsd_step(2U, FALSE);
+ 	printf(copyright);
++	g0345d_bsd_step(2U, TRUE);
+ 
+ #if CONFIG_DEV_KMEM
+ 	bsd_init_kprintf("calling dev_kmem_init\n");
++	g0345d_bsd_step(3U, FALSE);
+ 	dev_kmem_init();
++	g0345d_bsd_step(3U, TRUE);
+ #endif
+ 
+ 	/* Initialize kauth subsystem before instancing the first credential */
+ 	bsd_init_kprintf("calling kauth_init\n");
++	g0345d_bsd_step(4U, FALSE);
+ 	kauth_init();
+-
++	g0345d_bsd_step(4U, TRUE);
++
++	g0345d_bsd_step(5U, FALSE);
+ 	/* kernel_task->proc = kernproc; */
+ 	set_bsdtask_info(kernel_task, (void *)kernproc);
+ 
+@@ -563,12 +576,16 @@
+ 
+ 	bsd_init_kprintf("calling get_bsdthread_info\n");
+ 	ut = current_uthread();
++	g0345d_bsd_step(5U, TRUE);
++
+ 
+ #if CONFIG_MACF
+ 	/*
+ 	 * Initialize the MAC Framework
+ 	 */
++	g0345d_bsd_step(6U, FALSE);
+ 	mac_policy_initbsd();
++	g0345d_bsd_step(6U, TRUE);
+ 
+ #if defined (__i386__) || defined (__x86_64__)
+ 	/*
+@@ -587,6 +604,7 @@
+ 	 * No need to hold the pgrp lock,
+ 	 * there are no other BSD threads yet.
+ 	 */
++	g0345d_bsd_step(7U, FALSE);
+ 	struct session *session0 = session_alloc(kernproc);
+ 	struct pgrp *pgrp0 = pgrp_alloc(0, PGRP_REF_NONE);
+ 	session0->s_ttypgrpid = 0;
+@@ -622,6 +640,8 @@
+ #endif
+ 
+ 	TAILQ_INSERT_TAIL(&kernproc->p_uthlist, ut, uu_list);
++	g0345d_bsd_step(7U, TRUE);
++
+ 
+ 	bsd_init_kprintf("calling kauth_cred_create\n");
+ 	/*
+@@ -630,8 +650,11 @@
+ #if CONFIG_MACF
+ 	mac_cred_label_associate_kernel(vfs_context0.vc_ucred);
+ #endif
++	g0345d_bsd_step(8U, FALSE);
+ 	proc_update_creds_onproc(kernproc);
+-
++	g0345d_bsd_step(8U, TRUE);
++
++	g0345d_bsd_step(9U, FALSE);
+ 	TAILQ_INIT(&kernproc->p_aio_activeq);
+ 	TAILQ_INIT(&kernproc->p_aio_doneq);
+ 	kernproc->p_aio_total_count = 0;
+@@ -671,6 +694,8 @@
+ 	    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
+ 	    KMS_PERMANENT | KMS_NOFAIL,
+ 	    VM_KERN_MEMORY_BSD).kmr_submap;
++	g0345d_bsd_step(9U, TRUE);
++
+ 
+ 	/*
+ 	 * Initialize buffers and hash links for buffers
+@@ -680,32 +705,46 @@
+ 	 *		the kernel task.
+ 	 */
+ 	bsd_init_kprintf("calling bsd_bufferinit\n");
++	g0345d_bsd_step(10U, FALSE);
+ 	bsd_bufferinit();
++	g0345d_bsd_step(10U, TRUE);
+ 
+ 	/*
+ 	 * Initialize the calendar.
+ 	 */
+ 	bsd_init_kprintf("calling IOKitInitializeTime\n");
++	g0345d_bsd_step(11U, FALSE);
+ 	IOKitInitializeTime();
++	g0345d_bsd_step(11U, TRUE);
+ 
+ 	/* Initialize the file systems. */
+ 	bsd_init_kprintf("calling vfsinit\n");
++	g0345d_bsd_step(12U, FALSE);
+ 	vfsinit();
++	g0345d_bsd_step(12U, TRUE);
+ 
+ #if CONFIG_PROC_UUID_POLICY
+ 	/* Initial proc_uuid_policy subsystem */
+ 	bsd_init_kprintf("calling proc_uuid_policy_init()\n");
++	g0345d_bsd_step(13U, FALSE);
+ 	proc_uuid_policy_init();
++	g0345d_bsd_step(13U, TRUE);
+ #endif
+ 
+ #if SOCKETS
+ 	/* Initialize per-CPU cache allocator */
++	g0345d_bsd_step(14U, FALSE);
+ 	mcache_init();
++	g0345d_bsd_step(14U, TRUE);
+ 
+ 	/* Initialize mbuf's. */
+ 	bsd_init_kprintf("calling mbinit\n");
++	g0345d_bsd_step(15U, FALSE);
+ 	mbinit();
++	g0345d_bsd_step(15U, TRUE);
++	g0345d_bsd_step(16U, FALSE);
+ 	restricted_in_port_init();
++	g0345d_bsd_step(16U, TRUE);
+ #endif /* SOCKETS */
+ 
+ 	/*
+@@ -714,27 +753,41 @@
+ 	 */
+ #if CONFIG_AUDIT
+ 	bsd_init_kprintf("calling audit_init\n");
++	g0345d_bsd_step(17U, FALSE);
+ 	audit_init();
++	g0345d_bsd_step(17U, TRUE);
+ #endif
+ 
+ 	/* Initialize kqueues */
+ 	bsd_init_kprintf("calling knote_init\n");
++	g0345d_bsd_step(18U, FALSE);
+ 	knote_init();
++	g0345d_bsd_step(18U, TRUE);
+ 
+ 	/* Initialize event handler */
+ 	bsd_init_kprintf("calling eventhandler_init\n");
++	g0345d_bsd_step(19U, FALSE);
+ 	eventhandler_init();
++	g0345d_bsd_step(19U, TRUE);
+ 
+ 	/* Initialize for async IO */
+ 	bsd_init_kprintf("calling aio_init\n");
++	g0345d_bsd_step(20U, FALSE);
+ 	aio_init();
+-
++	g0345d_bsd_step(20U, TRUE);
++
++	g0345d_bsd_step(21U, FALSE);
+ 	pthread_init();
++	g0345d_bsd_step(21U, TRUE);
+ 	/* POSIX Shm and Sem */
+ 	bsd_init_kprintf("calling pshm_cache_init\n");
++	g0345d_bsd_step(22U, FALSE);
+ 	pshm_cache_init();
++	g0345d_bsd_step(22U, TRUE);
+ 	bsd_init_kprintf("calling psem_cache_init\n");
++	g0345d_bsd_step(23U, FALSE);
+ 	psem_cache_init();
++	g0345d_bsd_step(23U, TRUE);
+ 
+ 	/*
+ 	 * Initialize protocols.  Block reception of incoming packets
+@@ -742,30 +795,48 @@
+ 	 */
+ #if NETWORKING
+ 	bsd_init_kprintf("calling nwk_wq_init\n");
++	g0345d_bsd_step(24U, FALSE);
+ 	nwk_wq_init();
++	g0345d_bsd_step(24U, TRUE);
+ 	bsd_init_kprintf("calling dlil_init\n");
++	g0345d_bsd_step(25U, FALSE);
+ 	dlil_init();
++	g0345d_bsd_step(25U, TRUE);
+ #endif /* NETWORKING */
+ #if SOCKETS
+ 	bsd_init_kprintf("calling socketinit\n");
++	g0345d_bsd_step(26U, FALSE);
+ 	socketinit();
++	g0345d_bsd_step(26U, TRUE);
+ 	bsd_init_kprintf("calling domaininit\n");
++	g0345d_bsd_step(27U, FALSE);
+ 	domaininit();
++	g0345d_bsd_step(27U, TRUE);
++	g0345d_bsd_step(28U, FALSE);
+ 	iptap_init();
++	g0345d_bsd_step(28U, TRUE);
+ #if FLOW_DIVERT
++	g0345d_bsd_step(29U, FALSE);
+ 	flow_divert_init();
++	g0345d_bsd_step(29U, TRUE);
+ #endif  /* FLOW_DIVERT */
+ #endif /* SOCKETS */
+ #if SKYWALK
+ 	bsd_init_kprintf("calling skywalk_init\n");
++	g0345d_bsd_step(30U, FALSE);
+ 	(void) skywalk_init();
++	g0345d_bsd_step(30U, TRUE);
+ #endif /* SKYWALK */
+ #if NETWORKING
+ #if NECP
+ 	/* Initialize Network Extension Control Policies */
++	g0345d_bsd_step(31U, FALSE);
+ 	necp_init();
+-#endif
++	g0345d_bsd_step(31U, TRUE);
++#endif
++	g0345d_bsd_step(32U, FALSE);
+ 	netagent_init();
++	g0345d_bsd_step(32U, TRUE);
+ #endif /* NETWORKING */
+ 
+ #if CONFIG_FREEZE
+@@ -774,23 +845,33 @@
+ #endif
+ 	/* Initialise background freezing */
+ 	bsd_init_kprintf("calling memorystatus_freeze_init\n");
++	g0345d_bsd_step(33U, FALSE);
+ 	memorystatus_freeze_init();
++	g0345d_bsd_step(33U, TRUE);
+ #endif
+ 
+ #if CONFIG_MEMORYSTATUS
+ 	/* Initialize kernel memory status notifications */
+ 	bsd_init_kprintf("calling memorystatus_init\n");
++	g0345d_bsd_step(34U, FALSE);
+ 	memorystatus_init();
++	g0345d_bsd_step(34U, TRUE);
+ #endif /* CONFIG_MEMORYSTATUS */
+ 
+ 	bsd_init_kprintf("calling sysctl_mib_init\n");
++	g0345d_bsd_step(35U, FALSE);
+ 	sysctl_mib_init();
++	g0345d_bsd_step(35U, TRUE);
+ 
+ 	bsd_init_kprintf("calling bsd_autoconf\n");
++	g0345d_bsd_step(36U, FALSE);
+ 	bsd_autoconf();
++	g0345d_bsd_step(36U, TRUE);
+ 
+ #if CONFIG_DTRACE
++	g0345d_bsd_step(37U, FALSE);
+ 	dtrace_postinit();
++	g0345d_bsd_step(37U, TRUE);
+ #endif
+ 
+ 	/*
+@@ -801,49 +882,72 @@
+ #include <loop.h>
+ #if NLOOP > 0
+ 	bsd_init_kprintf("calling loopattach\n");
++	g0345d_bsd_step(38U, FALSE);
+ 	loopattach();                   /* XXX */
++	g0345d_bsd_step(38U, TRUE);
+ #endif
+ #if NGIF
+ 	/* Initialize gif interface (after lo0) */
++	g0345d_bsd_step(39U, FALSE);
+ 	gif_init();
++	g0345d_bsd_step(39U, TRUE);
+ #endif
+ 
+ #if PFLOG
+ 	/* Initialize packet filter log interface */
++	g0345d_bsd_step(40U, FALSE);
+ 	pfloginit();
++	g0345d_bsd_step(40U, TRUE);
+ #endif /* PFLOG */
+ 
+ #if NETHER > 0
+ 	/* Register the built-in dlil ethernet interface family */
+ 	bsd_init_kprintf("calling ether_family_init\n");
++	g0345d_bsd_step(41U, FALSE);
+ 	ether_family_init();
++	g0345d_bsd_step(41U, TRUE);
+ #endif /* ETHER */
+ 
+ #if NETWORKING
+ #if CONTENT_FILTER
++	g0345d_bsd_step(42U, FALSE);
+ 	cfil_init();
++	g0345d_bsd_step(42U, TRUE);
+ #endif
+ 
+ #if PACKET_MANGLER
++	g0345d_bsd_step(43U, FALSE);
+ 	pkt_mnglr_init();
++	g0345d_bsd_step(43U, TRUE);
+ #endif
+ 
+ 	/*
+ 	 * Register subsystems with kernel control handlers
+ 	 */
++	g0345d_bsd_step(44U, FALSE);
+ 	utun_register_control();
++	g0345d_bsd_step(44U, TRUE);
+ #if IPSEC
++	g0345d_bsd_step(45U, FALSE);
+ 	ipsec_register_control();
++	g0345d_bsd_step(45U, TRUE);
+ #endif /* IPSEC */
++	g0345d_bsd_step(46U, FALSE);
+ 	netsrc_init();
+ 	nstat_init();
+ 	tcp_cc_init();
++	g0345d_bsd_step(46U, TRUE);
++
+ #if MPTCP
++	g0345d_bsd_step(47U, FALSE);
+ 	mptcp_control_register();
++	g0345d_bsd_step(47U, TRUE);
+ #endif /* MPTCP */
+ 
+ #if REMOTE_VIF
++	g0345d_bsd_step(48U, FALSE);
+ 	rvi_init();
++	g0345d_bsd_step(48U, TRUE);
+ #endif /* REMOTE_VIF */
+ 
+ 	/*
+@@ -851,11 +955,15 @@
+ 	 * the clients that are waiting for the networking stack to be usable.
+ 	 */
+ 	bsd_init_kprintf("calling net_init_run\n");
++	g0345d_bsd_step(49U, FALSE);
+ 	net_init_run();
++	g0345d_bsd_step(49U, TRUE);
+ #endif /* NETWORKING */
+ 
+ 	bsd_init_kprintf("calling inittodr\n");
++	g0345d_bsd_step(50U, FALSE);
+ 	inittodr(0);
++	g0345d_bsd_step(50U, TRUE);
+ 
+ 	/* Preserve the last mount result while the original retry loop runs. */
+ 	boolean_t ios165_first_root_attempt = TRUE;
+@@ -865,14 +973,19 @@
+ 
+ 		if (ios165_first_root_attempt) { IOS165_M71_RAMROOT_EVENT(0x5193, 0); }
+ 		bsd_init_kprintf("calling setconf\n");
++	g0345d_bsd_step(51U, FALSE);
+ 		setconf();
++	g0345d_bsd_step(51U, TRUE);
+ 		if (ios165_first_root_attempt) { IOS165_M71_RAMROOT_EVENT(0x5194, 0); }
+ #if CONFIG_NETBOOT
+ 		netboot = (mountroot == netboot_mountroot);
+ #endif
+ 
+ 		bsd_init_kprintf("vfs_mountroot\n");
+-		if (0 == (err = vfs_mountroot())) {
++	g0345d_bsd_step(52U, FALSE);
++		err = vfs_mountroot();
++	g0345d_bsd_step(52U, TRUE);
++		if (0 == err) {
+ 			IOS165_M71_RAMROOT_EVENT(0x5142, 0);
+ 			break;
+ 		}
+@@ -895,8 +1008,11 @@
+ 		printf("cannot mount root, errno = %d\n", err);
+ 	}
+ 
++	g0345d_bsd_step(53U, FALSE);
+ 	IOSecureBSDRoot(rootdevice);
+-
++	g0345d_bsd_step(53U, TRUE);
++
++	g0345d_bsd_step(54U, FALSE);
+ 	mountlist.tqh_first->mnt_flag |= MNT_ROOTFS;
+ 
+ 	bsd_init_kprintf("calling VFS_ROOT\n");
+@@ -934,6 +1050,7 @@
+ 			}
+ 		}
+ 	}
++	g0345d_bsd_step(54U, TRUE);
+ 
+ 
+ #if CONFIG_NETBOOT
+@@ -983,7 +1100,9 @@
+ 		char mounthere[] = "/dev"; /* !const because of internal casting */
+ 
+ 		bsd_init_kprintf("calling devfs_kernel_mount\n");
++	g0345d_bsd_step(55U, FALSE);
+ 		devfs_kernel_mount(mounthere);
++	g0345d_bsd_step(55U, TRUE);
+ 	}
+ #endif /* DEVFS */
+ 
+@@ -1026,12 +1145,18 @@
+ 
+ 	/* Initialize signal state for process 0. */
+ 	bsd_init_kprintf("calling siginit\n");
++	g0345d_bsd_step(56U, FALSE);
+ 	siginit(kernproc);
++	g0345d_bsd_step(56U, TRUE);
+ 
+ 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
++	g0345d_bsd_step(57U, FALSE);
+ 	bsd_utaskbootstrap();
+-
++	g0345d_bsd_step(57U, TRUE);
++
++	g0345d_bsd_step(58U, FALSE);
+ 	pal_kernel_announce();
++	g0345d_bsd_step(58U, TRUE);
+ 
+ 	bsd_init_kprintf("calling mountroot_post_hook\n");
+ 
+@@ -1051,7 +1176,9 @@
+ 	 * At this point, we consider the kernel "booted" enough to apply
+ 	 * stricter timeouts. Only used for debug timeouts.
+ 	 */
++	g0345d_bsd_step(59U, FALSE);
+ 	machine_timeout_bsd_init();
++	g0345d_bsd_step(59U, TRUE);
+ #endif /* DEVELOPMENT || DEBUG */
+ 
+ 	bsd_init_kprintf("done\n");
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V38", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V39", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V38 PAGEOUT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V39 BSD", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -1785,3 +1785,24 @@
+   g0345d_trace(before[stage]);
+  }
+ }
++
++/* V39: BSD-init thread is the sole writer. LOCKDOWN callbacks have finished.
++ * Reuse cells38/39 only; retain providers, trust-cache and outer boot masks.
++ * A return bit means at least one completion, including in the root retry loop. */
++void g0345d_bsd_step(unsigned int, boolean_t);
++__attribute__((noinline)) void
++g0345d_bsd_step(unsigned int stage, boolean_t returned)
++{
++ static uint64_t entered_mask;
++ static uint64_t returned_mask;
++ if (stage >= 64U) {
++  return;
++ }
++ if (returned) {
++  returned_mask |= 1ULL << stage;
++  g0345d_gic_value("BSD RETURN", returned_mask, 39);
++ } else {
++  entered_mask |= 1ULL << stage;
++  g0345d_gic_value("BSD ENTER", entered_mask, 38);
++ }
++}

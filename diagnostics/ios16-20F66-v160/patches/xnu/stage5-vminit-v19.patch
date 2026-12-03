@@ -1,0 +1,11 @@
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -14,7 +14,7 @@
+ 
+ #if HAS_GIC_V3
+ #define GICR_WAKE_TIMEOUT_NS (1000000000ULL) // timeout for redistributor wakeup (default 1s)
+-MACHINE_TIMEOUT(gicr_wake_timeout_ns, "gicr-wake-timeout", GICR_WAKE_TIMEOUT_NS, MACHINE_TIMEOUT_UNIT_NSEC, NULL);
++MACHINE_TIMEOUT(gicr_wake_timeout_ns, "gicr-wake-timeout", 0, MACHINE_TIMEOUT_UNIT_NSEC, NULL);
+ 
+ static vm_offset_t gicd_base;
+ static vm_offset_t gicr_base;

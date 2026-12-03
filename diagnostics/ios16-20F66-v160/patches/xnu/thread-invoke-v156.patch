@@ -1,0 +1,221 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1954,7 +1954,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V155 ROOT SLEEP", 0);
++		g0345d_batch_cell("G0345D XNU V156 THREAD SWITCH", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -2059,6 +2059,7 @@
+ /* V155: identity gates only, never synchronization or scheduling state. */
+ volatile uintptr_t g0345d_root_sleep_event;
+ volatile uintptr_t g0345d_root_sleep_thread;
++volatile uintptr_t g0345d_root_switch_next;
+ void g0345d_root_wait_event(unsigned int step, uint64_t value);
+ __attribute__((noinline)) void
+ g0345d_root_wait_event(unsigned int step, uint64_t value)
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -805,7 +805,9 @@
+ /* V155: restrict diagnostics to the IOBSD event/owner selected in IOService. */
+ extern volatile uintptr_t g0345d_root_sleep_event;
+ extern volatile uintptr_t g0345d_root_sleep_thread;
++extern volatile uintptr_t g0345d_root_switch_next;
+ extern void g0345d_root_wait_event(unsigned int, uint64_t);
++extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
+ 
+ void
+ thread_timer_expire(void *p0, __unused void *p1)
+@@ -2956,6 +2958,17 @@
+ 	thread_t                        thread,
+ 	ast_t                           reason)
+ {
++	const boolean_t traceRoot = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_sleep_thread == (uintptr_t)self;
++	if (traceRoot) {
++		g0345d_root_switch_next = (uintptr_t)thread;
++		g0345d_root_wait_event(0x400U, (uint64_t)get_preemption_level());
++		g0345d_gic_value("NEXT THREAD", (uint64_t)(uintptr_t)thread, 26);
++		g0345d_gic_value("NEXT STATE", (uint64_t)thread->state, 27);
++		g0345d_gic_value("NEXT STACK", (uint64_t)thread->kernel_stack, 28);
++		g0345d_gic_value("NEXT CONT", (uint64_t)(uintptr_t)thread->continuation, 29);
++		g0345d_root_wait_event(0x401U, (uint64_t)thread->state);
++	}
+ 	if (__improbable(get_preemption_level() != 0)) {
+ 		int pl = get_preemption_level();
+ 		panic("thread_invoke: preemption_level %d, possible cause: %s",
+@@ -2968,9 +2981,11 @@
+ 
+ 	struct recount_snap snap = { 0 };
+ 	recount_snapshot(&snap);
++	if (traceRoot) { g0345d_root_wait_event(0x402U, snap.rsn_time_mach); }
+ 	uint64_t ctime = snap.rsn_time_mach;
+ 
+ 	check_monotonic_time(ctime);
++	if (traceRoot) { g0345d_root_wait_event(0x403U, ctime); }
+ 
+ #ifdef CONFIG_MACH_APPROXIMATE_TIME
+ 	commpage_update_mach_approximate_time(ctime);
+@@ -2988,7 +3003,9 @@
+ 	}
+ #endif
+ 
++	if (traceRoot) { g0345d_root_wait_event(0x404U, ctime); }
+ 	recount_log_switch_thread(&snap);
++	if (traceRoot) { g0345d_root_wait_event(0x405U, ctime); }
+ 
+ 	assert_thread_magic(self);
+ 	assert(self == current_thread());
+@@ -3058,6 +3075,7 @@
+ 			ast_context(thread);
+ 
+ 			thread_unlock(thread);
++			if (traceRoot) { g0345d_root_wait_event(0x420U, 0); }
+ 
+ 			self->reason = reason;
+ 
+@@ -3090,7 +3108,9 @@
+ 			 * stack and register state active on the current CPU.
+ 			 */
+ 			TLOG(1, "thread_invoke: calling stack_handoff\n");
++			if (traceRoot) { g0345d_root_wait_event(0x421U, 0); }
+ 			stack_handoff(self, thread);
++			if (traceRoot) { g0345d_root_wait_event(0x422U, 0); }
+ 
+ 			/* 'self' is now off core */
+ 			assert(thread == current_thread_volatile());
+@@ -3200,13 +3220,16 @@
+ 	ast_context(thread);
+ 
+ 	thread_unlock(thread);
++	if (traceRoot) { g0345d_root_wait_event(0x410U, 0); }
+ 
+ 	self->reason = reason;
+ 
+ 	processor->last_dispatch = ctime;
+ 	self->last_run_time = ctime;
+ 	timer_update(&thread->runnable_timer, ctime);
++	if (traceRoot) { g0345d_root_wait_event(0x411U, ctime); }
+ 	recount_switch_thread(&snap, self, get_threadtask(self));
++	if (traceRoot) { g0345d_root_wait_event(0x412U, ctime); }
+ 
+ 	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_TRACE,
+ 	    MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED) | DBG_FUNC_NONE,
+@@ -3252,7 +3275,13 @@
+ 	 */
+ 
+ 	assert(continuation == self->continuation);
++	if (traceRoot) { g0345d_root_wait_event(0x413U, (uint64_t)(uintptr_t)thread); }
+ 	thread = machine_switch_context(self, continuation, thread);
++	if (g0345d_root_sleep_event != 0 &&
++	    (g0345d_root_sleep_thread == (uintptr_t)current_thread() ||
++	    g0345d_root_switch_next == (uintptr_t)current_thread())) {
++		g0345d_root_wait_event(0x414U, (uint64_t)(uintptr_t)current_thread());
++	}
+ 	assert(self == current_thread_volatile());
+ 	TLOG(1, "thread_invoke: returning machine_switch_context: self %p continuation %p thread %p\n", self, continuation, thread);
+ 
+@@ -3954,6 +3983,9 @@
+ 	thread_continue_t       continuation;
+ 	void                    *parameter;
+ 
++	const boolean_t traceNext = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_switch_next == (uintptr_t)self;
++	if (traceNext) { g0345d_root_wait_event(0x470U, (uint64_t)(uintptr_t)self); }
+ 	DTRACE_SCHED(on__cpu);
+ 
+ 	continuation = self->continuation;
+@@ -3965,7 +3997,9 @@
+ 	kperf_on_cpu(self, continuation, NULL);
+ #endif
+ 
++	if (traceNext) { g0345d_root_wait_event(0x471U, (uint64_t)(uintptr_t)continuation); }
+ 	thread_dispatch(thread, self);
++	if (traceNext) { g0345d_root_wait_event(0x472U, (uint64_t)(uintptr_t)continuation); }
+ 
+ 	self->continuation = self->parameter = NULL;
+ 
+@@ -3988,6 +4022,7 @@
+ #endif /* KASAN_TBI */
+ 
+ 
++	if (traceNext) { g0345d_root_wait_event(0x473U, (uint64_t)(uintptr_t)continuation); }
+ 	call_continuation(continuation, parameter, self->wait_result, enable_interrupts);
+ 	/*NOTREACHED*/
+ }
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -160,12 +160,21 @@
+  * Routine: machine_switch_context
+  *
+  */
++extern volatile uintptr_t g0345d_root_sleep_event;
++extern volatile uintptr_t g0345d_root_sleep_thread;
++extern volatile uintptr_t g0345d_root_switch_next;
++extern void g0345d_root_wait_event(unsigned int, uint64_t);
++extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
++
+ thread_t
+ machine_switch_context(thread_t old,
+     thread_continue_t continuation,
+     thread_t new)
+ {
+ 	thread_t retval;
++	const boolean_t traceRoot = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_sleep_thread == (uintptr_t)old;
++	if (traceRoot) { g0345d_root_wait_event(0x450U, (uint64_t)(uintptr_t)new); }
+ 
+ #if __ARM_PAN_AVAILABLE__
+ 	if (__improbable(__builtin_arm_rsr("pan") == 0)) {
+@@ -184,11 +193,19 @@
+ 	kpc_off_cpu(old);
+ #endif /* KPC */
+ 
++	if (traceRoot) { g0345d_root_wait_event(0x451U, (uint64_t)(uintptr_t)new); }
+ 	machine_switch_pmap_and_extended_context(old, new);
++	if (traceRoot) { g0345d_root_wait_event(0x452U, (uint64_t)new->kernel_stack); }
+ 
+ 	machine_switch_context_kprintf("old= %x contination = %x new = %x\n", old, continuation, new);
+ 
++	if (traceRoot) { g0345d_root_wait_event(0x453U, (uint64_t)(uintptr_t)new); }
+ 	retval = Switch_context(old, continuation, new);
++	if (g0345d_root_sleep_event != 0 &&
++	    (g0345d_root_sleep_thread == (uintptr_t)current_thread() ||
++	    g0345d_root_switch_next == (uintptr_t)current_thread())) {
++		g0345d_root_wait_event(0x454U, (uint64_t)(uintptr_t)current_thread());
++	}
+ 	assert(retval != NULL);
+ 
+ 	return retval;
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1067,12 +1067,26 @@
+ 
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wmissing-noreturn"
++#if defined(__arm64__) && defined(MSM8996)
++extern volatile uintptr_t g0345d_root_sleep_event;
++extern volatile uintptr_t g0345d_root_sleep_thread;
++extern volatile uintptr_t g0345d_root_switch_next;
++extern void g0345d_root_wait_event(unsigned int, uint64_t);
++extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
++#endif
++
+ void
+ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsigned int reason, void *ctx,
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller)
+ {
+ #pragma clang diagnostic pop
+ #if defined(__arm64__) && defined(MSM8996)
++	if (g0345d_root_sleep_event != 0) {
++		g0345d_gic_value("PANIC CALLER", (uint64_t)panic_caller, 26);
++		g0345d_gic_value("PANIC FORMAT", (uint64_t)(uintptr_t)panic_format_str, 27);
++		g0345d_gic_value("PANIC REASON", (uint64_t)reason, 28);
++		g0345d_root_wait_event(0x4f0U, (uint64_t)panic_caller);
++	}
+ 	g0345d_progress_terminal(2U, (uint64_t)panic_caller,
+ 	    (uint64_t)(uintptr_t)panic_format_str, reason);
+ #endif

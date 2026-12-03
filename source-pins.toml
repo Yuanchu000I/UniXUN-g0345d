@@ -1,8 +1,9 @@
 schema_version = 1
 snapshot_date = "2026-11-16"
 publication_update = "2026-11-21"
-current_diagnostics = "diagnostics/ios16-20F66/source-pins.json"
-historical_scope = "Pins below describe retired iPadOS history and publication schema, not v9/v10 diagnostic builds. Current XNU 8796.121.2 pins are separate."
+current_diagnostics = "diagnostics/ios16-20F66-v160/manifest.json"
+historical_scope = "The baseline pins below describe retired iPadOS history and publication tooling, not the V160 diagnostic build. The current XNU 8796.121.2 source revision and exact ordered patch bytes are recorded in the V160 manifest."
+current_scope = "V160 151-patch native-only diagnostic snapshot; separate from the root XNU 8796.101.5 proposal and the earlier 46-patch export."
 historical_main_commit = "53ce24cd0e727914f4e25f32b44815cd00885774"
 
 [official]

@@ -1,0 +1,98 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V82", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V83", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V82 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V83 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -266,12 +266,12 @@
+ 	g0345d_gic_value("ABORT PC", get_saved_state_pc(state), 2);
+ 	g0345d_gic_value("ABORT SP", get_saved_state_sp(state), 3);
+ 	g0345d_gic_value("ABORT N", (uint64_t)previous + 1U, 6);
+ 	return TRUE;
+ }
+-/* V76: latest return context; independent first-class and SVC captures. */
+-static uint32_t g0345d_post_return_seen;
++/* V83: one RETURN/LATE display attempt per fault count; sync/SVC independent. */
++static uint32_t g0345d_post_return_seen; static boolean_t g0345d_claim_fault_draw(uint32_t *seen);
+ static uint32_t g0345d_post_sync_seen[2];
+ static uint32_t g0345d_post_svc_seen;
+ __attribute__((noinline)) static boolean_t
+ g0345d_post_fault_context(arm_saved_state_t *state)
+ {
+@@ -283,11 +283,11 @@
+ g0345d_post_fault_return_probe(arm_saved_state_t *state)
+ {
+ 	if (!g0345d_post_fault_context(state)) {
+ 		return;
+ 	}
+-	os_atomic_store(&g0345d_post_return_seen, 1U, relaxed);
++	if (!g0345d_claim_fault_draw(&g0345d_post_return_seen)) { return; }
+ 	g0345d_gic_value("RETURN PC", get_saved_state_pc(state), 11);
+ 	g0345d_gic_value("RETURN SP", get_saved_state_sp(state), 12);
+ 	g0345d_gic_value("RETURN PSR", get_saved_state_cpsr(state), 13);
+ }
+ __attribute__((noinline)) static void
+@@ -317,14 +317,14 @@
+ 		}
+ 		return;
+ 	}
+ }
+ /* V78: return an address only after both late draws have returned. */
+-uint64_t g0345d_return_marker_address(void); uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state);
++uint64_t g0345d_return_marker_address(void); uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state); static uint32_t g0345d_late_drawn_fault;
+ __attribute__((noinline)) uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state)
+ {
+-	if (!g0345d_post_fault_context(state)) { return 0; }
++	if (!g0345d_post_fault_context(state) || !g0345d_claim_fault_draw(&g0345d_late_drawn_fault)) { return 0; }
+ 	g0345d_gic_value("LATE PC", get_saved_state_pc(state), 38);
+ 	g0345d_gic_value("LATE N", os_atomic_load(&g0345d_fault_seen, relaxed), 39);
+ 	return g0345d_return_marker_address();
+ }
+ void sleh_irq(arm_saved_state_t *);
+@@ -2415,5 +2415,22 @@
+ 	g0345d_gic_value("NEXT SP", sp, 18);
+ 	g0345d_gic_value("NEXT ESR", esr, 1);
+ 	g0345d_gic_value("NEXT FAR", far, 37);
+ 	g0345d_gic_value("NEXT DONE", fault_n, 36);
+ }
++
++/* V83: diagnostic bookkeeping only. A duplicate count returns without any
++ * framebuffer work or marker address. Counts never regress or reset here.
++ * One winning display attempt can still be incomplete; no completion claim.
++ * Original IRQ/timer/AST/VM and the V82 first-next snapshot stay unchanged.
++ */
++__attribute__((noinline)) static boolean_t
++g0345d_claim_fault_draw(uint32_t *seen)
++{
++	const uint32_t fault_n = os_atomic_load(&g0345d_fault_seen, relaxed);
++	uint32_t previous;
++	do {
++		previous = os_atomic_load(seen, relaxed);
++		if (fault_n == 0 || previous >= fault_n) { return FALSE; }
++	} while (!os_atomic_cmpxchg(seen, previous, fault_n, relaxed));
++	return TRUE;
++}

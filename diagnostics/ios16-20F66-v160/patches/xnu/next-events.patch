@@ -1,0 +1,288 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V88", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V89", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V88 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V89 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -135,6 +135,11 @@
+  * The context is read-only; no user memory access, logging, allocation or locks.
+  */
+ extern void g0345d_userland_stage(unsigned int, uint64_t);
++/* V89 observer declarations. */
++static boolean_t g0345d_after_late_active(void);
++static void g0345d_after_late_entry(arm_saved_state_t *, uint64_t);
++static void g0345d_after_late_return(arm_saved_state_t *, uint32_t);
++
+ static uint32_t g0345d_boundary_seen[3];
+ static uint32_t g0345d_return_seen;
+ static uint32_t g0345d_sync_seen;
+@@ -189,6 +194,7 @@
+ __attribute__((noinline)) void
+ g0345d_return_to_user_probe(arm_saved_state_t *state)
+ {
++	if (g0345d_after_late_active()) { g0345d_after_late_return(state, 0U); return; }
+ 	g0345d_post_fault_return_probe(state);
+ 	if (os_atomic_load(&g0345d_return_seen, relaxed) ||
+ 	    !g0345d_trace_is_exec_target() ||
+@@ -212,6 +218,7 @@
+ __attribute__((noinline)) static void
+ g0345d_first_user_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
++	if (g0345d_after_late_active()) { return; }
+ 	if (os_atomic_load(&g0345d_sync_seen, relaxed) ||
+ 	    !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+@@ -232,6 +239,7 @@
+ __attribute__((noinline)) static void
+ g0345d_user_fault_stage(unsigned int stage, uint64_t value)
+ {
++	if (g0345d_after_late_active()) { return; }
+ 	if (stage < 0x107U || stage > 0x10cU ||
+ 	    !g0345d_trace_is_exec_target() || !g0345d_trace_is_pid1() ||
+ 	    !os_atomic_load(&g0345d_fault_seen, relaxed)) {
+@@ -249,6 +257,7 @@
+ __attribute__((noinline)) static boolean_t
+ g0345d_begin_user_fault_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
++	if (g0345d_after_late_active()) { return FALSE; }
+ 	if ((ESR_EC(esr) != ESR_EC_IABORT_EL0 && ESR_EC(esr) != ESR_EC_DABORT_EL0) || !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+ 	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
+@@ -293,6 +302,7 @@
+ __attribute__((noinline)) static void
+ g0345d_post_fault_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
++	if (g0345d_after_late_active()) { return; }
+ 	if (!g0345d_post_fault_context(state)) {
+ 		return;
+ 	}
+@@ -322,6 +332,7 @@
+ uint64_t g0345d_return_marker_address(void); uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state); static uint32_t g0345d_late_drawn_fault;
+ __attribute__((noinline)) uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state)
+ {/*V85_BEGIN*/ g0345d_irq_probe_return(state, 1U);/*V85_END*/
++	if (g0345d_after_late_active()) { g0345d_after_late_return(state, 1U); return 0; }
+ 	if (!g0345d_post_fault_context(state) || !g0345d_claim_fault_draw(&g0345d_late_drawn_fault)) { return 0; }
+ 	g0345d_gic_value("LATE PC", get_saved_state_pc(state), 38);
+ 	g0345d_gic_value("LATE N", os_atomic_load(&g0345d_fault_seen, relaxed), 39);
+@@ -2394,6 +2405,7 @@
+ __attribute__((noinline)) void
+ g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler)
+ {
++	g0345d_after_late_entry(state, handler);
+ 	if (os_atomic_load(&g0345d_after_sp_armed, acquire) !=
+ 	    (uint64_t)(uintptr_t)&g0345d_after_sp_armed ||
+ 	    !os_atomic_load(&g0345d_post_fault_ready, acquire) ||
+@@ -2496,80 +2508,133 @@
+     }
+ }
+ 
+-/* V88: quiet first 64 valid saved64 IRQs after the selected late phase.
+- * No exact saved-state-pointer/PID/EL0 filter on the collector itself.
+- * PID1/target is used only to classify user PCs, never to gate IRQ service.
+- * No drawing in samples1..63. Draw one final snapshot after sample64's
+- * native handler/epilogue (or the original special-ID early-return path).
+- * Read-only CTL/TVAL, original single IAR reused, no timer/EOI/VM writes.
++/* V89: two saved64 exception entries after the selected IRQ late observer.
++ * Called by the existing post-SP entry hook, before native FLEH dispatch.
++ * No PID/mode/pointer filter at entry; pointers below are non-owning
++ * associations for later observers, not proof of exception identity.
++ * Fixed records, nonblocking diagnostic claim, no native state writes.
++ * STEP: 1 entry drawn, 2 IAR observed, 3 IRQ epilogue observed,
++ *       4 normal user-return observer, 5 late user-return observer.
++ * These are observer attempts, not proof of their own return or ERET.
+  */
+-static uint32_t g0345d_irq_window_busy;
++static uint32_t g0345d_event_busy, g0345d_event_count;
+ static struct {
+-    uint32_t count, el0_n, el1_n, target_seen, change_seen;
+-    uint64_t first_user, last_user, first_new, last_kernel, last_pc, last_psr, iar;
+-    uint64_t pre_ctl, pre_tval;
+-} g0345d_irq_window;
++    uint64_t state, handler, pc, psr, esr, far;
++    uint64_t iar, pre_ctl, post_ctl, post_tval;
++    uint32_t step;
++} g0345d_events[2];
++
++static const unsigned int g0345d_event_cells[2][10] = {
++    {14, 15, 17, 1, 37, 16, 19, 18, 30, 31},
++    {26, 27, 29, 28, 35, 36, 32, 34, 33, 39}
++};
++static const char * const g0345d_event_labels[2][10] = {
++    {"E1 FLEH", "E1 PC", "E1 PSR", "E1 ESR", "E1 FAR",
++     "E1 STEP", "E1 IAR", "E1 PRECTL", "E1 POSTCTL", "E1 TVAL"},
++    {"E2 FLEH", "E2 PC", "E2 PSR", "E2 ESR", "E2 FAR",
++     "E2 STEP", "E2 IAR", "E2 PRECTL", "E2 POSTCTL", "E2 TVAL"}
++};
++static void
++g0345d_event_value(uint32_t i, uint32_t field, uint64_t value)
++{
++    g0345d_gic_value(g0345d_event_labels[i][field], value,
++        g0345d_event_cells[i][field]);
++}
++static boolean_t
++g0345d_after_late_active(void)
++{
++    return os_atomic_load(&g0345d_event_count, acquire) != 0U;
++}
++__attribute__((noinline)) static void
++g0345d_after_late_entry(arm_saved_state_t *state, uint64_t handler)
++{
++    if (os_atomic_load(&g0345d_irq_progress_phase, acquire) != 4U ||
++        state == NULL || !is_saved_state64(state) ||
++        os_atomic_load(&g0345d_event_count, relaxed) >= 2U ||
++        !os_atomic_cmpxchg(&g0345d_event_busy, 0U, 1U, acquire)) { return; }
++    uint32_t i = os_atomic_load(&g0345d_event_count, relaxed);
++    if (i >= 2U) { os_atomic_store(&g0345d_event_busy, 0U, release); return; }
++    g0345d_events[i].state = (uint64_t)(uintptr_t)state;
++    g0345d_events[i].handler = handler;
++    g0345d_events[i].pc = get_saved_state_pc(state);
++    g0345d_events[i].psr = get_saved_state_cpsr(state);
++    g0345d_events[i].esr = get_saved_state_esr(state);
++    g0345d_events[i].far = get_saved_state_far(state);
++    g0345d_events[i].iar = ~0ULL;
++    g0345d_events[i].pre_ctl = ~0ULL;
++    g0345d_events[i].post_ctl = ~0ULL;
++    g0345d_events[i].post_tval = ~0ULL;
++    g0345d_events[i].step = 1U;
++    os_atomic_store(&g0345d_event_count, i + 1U, release);
++    g0345d_event_value(i, 0, g0345d_events[i].handler);
++    g0345d_event_value(i, 1, g0345d_events[i].pc);
++    g0345d_event_value(i, 2, g0345d_events[i].psr);
++    g0345d_event_value(i, 3, g0345d_events[i].esr);
++    g0345d_event_value(i, 4, g0345d_events[i].far);
++    g0345d_event_value(i, 6, g0345d_events[i].iar);
++    g0345d_event_value(i, 7, g0345d_events[i].pre_ctl);
++    g0345d_event_value(i, 8, g0345d_events[i].post_ctl);
++    g0345d_event_value(i, 9, g0345d_events[i].post_tval);
++    g0345d_event_value(i, 5, 1U);
++    os_atomic_store(&g0345d_event_busy, 0U, release);
++}
+ __attribute__((noinline)) static uint32_t
+ g0345d_irq_window_begin(arm_saved_state_t *state, uint64_t iar)
+ {
+-    if (os_atomic_load(&g0345d_irq_progress_phase, acquire) != 4U ||
+-        state == NULL || !is_saved_state64(state) ||
+-        os_atomic_load(&g0345d_irq_window.count, relaxed) >= 64U ||
+-        !os_atomic_cmpxchg(&g0345d_irq_window_busy, 0U, 1U, acquire)) { return 0; }
+-    uint32_t n = os_atomic_load(&g0345d_irq_window.count, relaxed);
+-    if (n >= 64U) { os_atomic_store(&g0345d_irq_window_busy, 0U, release); return 0; }
+-    n++;
+-    os_atomic_store(&g0345d_irq_window.count, n, relaxed);
+-    const uint64_t pc = get_saved_state_pc(state);
+-    const uint64_t psr = get_saved_state_cpsr(state);
+-    g0345d_irq_window.last_pc = pc;
+-    g0345d_irq_window.last_psr = psr;
+-    if (PSR64_IS_USER64(psr)) {
+-        g0345d_irq_window.el0_n++;
+-        if (g0345d_post_fault_context(state)) {
+-            if (!g0345d_irq_window.target_seen) {
+-                g0345d_irq_window.first_user = pc;
+-                g0345d_irq_window.target_seen = 1U;
+-            } else if (pc != g0345d_irq_window.first_user && !g0345d_irq_window.change_seen) {
+-                g0345d_irq_window.first_new = pc;
+-                g0345d_irq_window.change_seen = 1U;
+-            }
+-            g0345d_irq_window.last_user = pc;
+-        }
+-    } else if ((psr & (PSR64_MODE_EL_MASK | PSR64_MODE_RW_32)) == PSR64_MODE_EL1) {
+-        g0345d_irq_window.el1_n++;
+-        g0345d_irq_window.last_kernel = pc;
++    if (state == NULL || !g0345d_after_late_active() ||
++        !os_atomic_cmpxchg(&g0345d_event_busy, 0U, 1U, acquire)) { return 0; }
++    uint32_t n = os_atomic_load(&g0345d_event_count, relaxed);
++    uint32_t token = 0;
++    if (n != 0U && n <= 2U && g0345d_events[n - 1U].step == 1U &&
++        g0345d_events[n - 1U].handler == (uint64_t)(uintptr_t)&fleh_irq &&
++        g0345d_events[n - 1U].state == (uint64_t)(uintptr_t)state) {
++        uint32_t i = n - 1U;
++        const uint64_t ctl = __builtin_arm_rsr64("CNTV_CTL_EL0");
++        g0345d_events[i].iar = iar;
++        g0345d_events[i].pre_ctl = ctl;
++        g0345d_events[i].step = 2U;
++        g0345d_event_value(i, 6, iar);
++        g0345d_event_value(i, 7, ctl);
++        g0345d_event_value(i, 5, 2U);
++        token = n;
+     }
+-    if (n == 64U) {
+-        g0345d_irq_window.iar = iar;
+-        g0345d_irq_window.pre_ctl = __builtin_arm_rsr64("CNTV_CTL_EL0");
+-        g0345d_irq_window.pre_tval = __builtin_arm_rsr64("CNTV_TVAL_EL0") & 0xffffffffULL;
+-    }
+-    return n;
++    os_atomic_store(&g0345d_event_busy, 0U, release);
++    return token;
+ }
+ __attribute__((noinline)) static void
+ g0345d_irq_window_end(uint32_t token)
+ {
+-    if (!token) { return; }
+-    if (token == 64U) {
++    if (token == 0U || token > 2U ||
++        !os_atomic_cmpxchg(&g0345d_event_busy, 0U, 1U, acquire)) { return; }
++    uint32_t i = token - 1U;
++    if (g0345d_events[i].step == 2U) {
+         const uint64_t ctl = __builtin_arm_rsr64("CNTV_CTL_EL0");
+         const uint64_t tval = __builtin_arm_rsr64("CNTV_TVAL_EL0") & 0xffffffffULL;
+-        const uint64_t faults = os_atomic_load(&g0345d_fault_seen, relaxed);
+-        g0345d_gic_value("Q FIRSTUSER", g0345d_irq_window.first_user, 14);
+-        g0345d_gic_value("Q LASTUSER", g0345d_irq_window.last_user, 15);
+-        g0345d_gic_value("Q IRQ N", token, 16);
+-        g0345d_gic_value("Q LASTPSR", g0345d_irq_window.last_psr, 17);
+-        g0345d_gic_value("Q PRECTL", g0345d_irq_window.pre_ctl, 18);
+-        g0345d_gic_value("Q IAR", g0345d_irq_window.iar, 19);
+-        g0345d_gic_value("Q POSTCTL", ctl, 1);
+-        g0345d_gic_value("Q EL0 N", g0345d_irq_window.el0_n, 30);
+-        g0345d_gic_value("Q EL1 N", g0345d_irq_window.el1_n, 31);
+-        g0345d_gic_value("Q LASTKPC", g0345d_irq_window.last_kernel, 32);
+-        g0345d_gic_value("Q PRETVAL", g0345d_irq_window.pre_tval, 33);
+-        g0345d_gic_value("Q POSTTVAL", tval, 34);
+-        g0345d_gic_value("Q FAULT N", faults, 35);
+-        g0345d_gic_value("Q FIRSTNEW", g0345d_irq_window.first_new, 36);
+-        g0345d_gic_value("Q LASTPC", g0345d_irq_window.last_pc, 37);
++        g0345d_events[i].post_ctl = ctl;
++        g0345d_events[i].post_tval = tval;
++        g0345d_events[i].step = 3U;
++        g0345d_event_value(i, 8, ctl);
++        g0345d_event_value(i, 9, tval);
++        g0345d_event_value(i, 5, 3U);
+     }
+-    os_atomic_store(&g0345d_irq_window_busy, 0U, release);
+-}
++    os_atomic_store(&g0345d_event_busy, 0U, release);
++}
++__attribute__((noinline)) static void
++g0345d_after_late_return(arm_saved_state_t *state, uint32_t late)
++{
++    if (state == NULL ||
++        !os_atomic_cmpxchg(&g0345d_event_busy, 0U, 1U, acquire)) { return; }
++    uint32_t n = os_atomic_load(&g0345d_event_count, relaxed);
++    uint32_t step = late ? 5U : 4U;
++    /* Most recent matching record only; never dereference the retained pointer. */
++    while (n != 0U && n <= 2U) {
++        uint32_t i = --n;
++        if (g0345d_events[i].state != (uint64_t)(uintptr_t)state) { continue; }
++        if (g0345d_events[i].step < step) {
++            g0345d_events[i].step = step;
++            g0345d_event_value(i, 5, step);
++        }
++        break;
++    }
++    os_atomic_store(&g0345d_event_busy, 0U, release);
++}

@@ -1,0 +1,144 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V71", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V72", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V71 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V72 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -178,14 +178,20 @@
+ 		return;
+ 	}
+ 	g0345d_userland_stage(stage, value);
+ }
+ 
++/* V72: diagnostic readiness; never controls the original exception path. */
++static uint32_t g0345d_post_fault_ready;
++static void g0345d_post_fault_return_probe(arm_saved_state_t *state);
++static void g0345d_post_fault_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far);
++
+ void g0345d_return_to_user_probe(arm_saved_state_t *state);
+ __attribute__((noinline)) void
+ g0345d_return_to_user_probe(arm_saved_state_t *state)
+ {
++	g0345d_post_fault_return_probe(state);
+ 	if (os_atomic_load(&g0345d_return_seen, relaxed) ||
+ 	    !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+ 	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
+ 		return;
+@@ -239,10 +245,14 @@
+ 	}
+ 	if (stage == 0x109U) {
+ 		g0345d_gic_value("VM RC", value, 10);
+ 	}
+ 	g0345d_gic_value("FAULT STEP", ((uint64_t)stage << 32) | (value & 0xffffffffULL), 9);
++	/* V72: publish only after the selected original success boundary was drawn. */
++	if (stage == 0x10aU && value == 0) {
++		os_atomic_store(&g0345d_post_fault_ready, 1U, release);
++	}
+ }
+ 
+ __attribute__((noinline)) static boolean_t
+ g0345d_begin_user_fault_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
+@@ -258,10 +268,65 @@
+ 	g0345d_gic_value("FAULT ESR", esr, 7);
+ 	g0345d_gic_value("FAULT VA", far, 8);
+ 	g0345d_gic_value("VM RC", ~0ULL, 10);
+ 	g0345d_user_fault_stage(0x107U, 0);
+ 	return TRUE;
++}
++
++/* V72: bounded follow-up, with independent one-shot SVC capture. */
++static uint32_t g0345d_post_return_seen;
++static uint32_t g0345d_post_sync_seen[2];
++static uint32_t g0345d_post_svc_seen;
++
++__attribute__((noinline)) static boolean_t
++g0345d_post_fault_context(arm_saved_state_t *state)
++{
++	return os_atomic_load(&g0345d_post_fault_ready, acquire) &&
++	       g0345d_trace_is_exec_target() && state != NULL && is_saved_state64(state) &&
++	       PSR64_IS_USER64(get_saved_state_cpsr(state)) && g0345d_trace_is_pid1();
++}
++
++__attribute__((noinline)) static void
++g0345d_post_fault_return_probe(arm_saved_state_t *state)
++{
++	if (os_atomic_load(&g0345d_post_return_seen, relaxed) || !g0345d_post_fault_context(state) ||
++	    !os_atomic_cmpxchg(&g0345d_post_return_seen, 0U, 1U, relaxed)) {
++		return;
++	}
++	g0345d_gic_value("AFTER PC", get_saved_state_pc(state), 11);
++	g0345d_gic_value("AFTER SP", get_saved_state_sp(state), 12);
++	g0345d_gic_value("AFTER PSR", get_saved_state_cpsr(state), 13);
++}
++
++__attribute__((noinline)) static void
++g0345d_post_fault_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
++{
++	if (!g0345d_post_fault_context(state)) {
++		return;
++	}
++	if (ESR_EC(esr) == ESR_EC_SVC_64 &&
++	    os_atomic_cmpxchg(&g0345d_post_svc_seen, 0U, 1U, relaxed)) {
++		g0345d_gic_value("SVC PC", get_saved_state_pc(state), 33);
++		g0345d_gic_value("SVC NR", (uint64_t)(uint32_t)get_saved_state_svc_number(state), 36);
++	}
++	for (unsigned int slot = 0; slot < 2U; slot++) {
++		if (!os_atomic_cmpxchg(&g0345d_post_sync_seen[slot], 0U, 1U, relaxed)) {
++			continue;
++		}
++		if (slot == 0) {
++			g0345d_gic_value("NEXT1 PC", get_saved_state_pc(state), 14);
++			g0345d_gic_value("NEXT1 ESR", esr, 15);
++			g0345d_gic_value("NEXT1 FAR", far, 26);
++			g0345d_gic_value("NEXT1 SP", get_saved_state_sp(state), 34);
++		} else {
++			g0345d_gic_value("NEXT2 PC", get_saved_state_pc(state), 27);
++			g0345d_gic_value("NEXT2 ESR", esr, 28);
++			g0345d_gic_value("NEXT2 FAR", far, 29);
++			g0345d_gic_value("NEXT2 SP", get_saved_state_sp(state), 35);
++		}
++		return;
++	}
+ }
+ 
+ void sleh_irq(arm_saved_state_t *);
+ void sleh_fiq(arm_saved_state_t *);
+ void sleh_serror(arm_context_t *context, uint32_t esr, vm_offset_t far);
+@@ -761,10 +826,11 @@
+ 	}
+ #endif
+ 	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
+ 	if (is_user) {
+ 		g0345d_first_user_sync_probe(state, esr, far);
++		g0345d_post_fault_sync_probe(state, esr, far);
+ 	}
+ 
+ 	/*
+ 	 * Use KERNEL_DEBUG_CONSTANT_IST here to avoid producing tracepoints
+ 	 * that would disclose the behavior of PT_DENY_ATTACH processes.

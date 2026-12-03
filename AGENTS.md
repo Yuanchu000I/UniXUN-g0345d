@@ -5,15 +5,18 @@ source-pins.toml before changing this port. Follow the official device, records,
 packaging and UEFI guides linked from README.md.
 
 - Target: GREE G0345D / msm8996 / iPhone iOS 16.5-20F66, experimental.
-- Current diagnostics: diagnostics/ios16-20F66, 46 ordered patches against XNU
-  8796.121.2. Root XNU 8796.101.5 is a separate proposal; board patch_series
-  and root patches/xnu/series must remain empty.
+- Current diagnostics: diagnostics/ios16-20F66-v160, 151 ordered patches
+  against XNU 8796.121.2. The 46-patch diagnostics/ios16-20F66 export is an
+  earlier immutable snapshot. Root XNU 8796.101.5 is a separate proposal;
+  board patch_series and root patches/xnu/series must remain empty.
 - iPadOS 17 work is abandoned. Its 51 retired root patches and M42/M71 evidence
   belong to historical commit 53ce24cd0e727914f4e25f32b44815cd00885774.
   Keep the historical source-snapshot hash manifest unchanged.
-- Current evidence reaches Stage 5 after early PE return, within WFE/clock
-  initialization. v10 passed host checks and awaits temporary device testing.
-  Do not claim a trap PC, confirmed zero-clock cause, full Stage 5 or iOS boot.
+- Current evidence reaches XNU/BSD, with repeated timer INTID27 completion and
+  thread-call daemon progress; selected-thread blocking was reached, but
+  maintenance-tail checkpoints were not observed. Root mount/userspace,
+  timeout, exact hang/fault PC and Android recovery cause remain unverified.
+  Stage 5 is incomplete; do not claim full iOS boot.
 - Separate USB-function evidence (V115, 2026-11-29) shows the first EP0 OUT
   SetEpConfig command still active with DALEPENA=0 even though USB2 PHY bit 8
   was clear after Start. No enumeration or RAM receive succeeded. Continue

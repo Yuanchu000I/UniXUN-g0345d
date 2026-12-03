@@ -1,0 +1,83 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V85", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V86", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V85 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V86 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2387,15 +2387,15 @@
+  * Keep the historical exact arm/success/target gates and V83 display dedup.
+  * Capture all five fields before drawing. IRQ ESR/FAR can be stale.
+  * No per-count rearm, reset, saved-state/user-memory/IRQ/VM policy write.
+  */
+ uint64_t g0345d_after_sp_armed;
+-static uint32_t g0345d_next_entry_seen;
++static uint32_t g0345d_next_entry_seen;/*V86_BEGIN*/static void g0345d_post_irq_entry_probe(arm_saved_state_t *, uint64_t);/*V86_END*/
+ void g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler);
+ __attribute__((noinline)) void
+ g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler)
+-{
++{/*V86_BEGIN*/ g0345d_post_irq_entry_probe(state, handler);/*V86_END*/
+ 	if (os_atomic_load(&g0345d_after_sp_armed, acquire) !=
+ 	    (uint64_t)(uintptr_t)&g0345d_after_sp_armed ||
+ 	    !os_atomic_load(&g0345d_post_fault_ready, acquire) ||
+ 	    os_atomic_load(&g0345d_next_entry_seen, relaxed) ||
+ 	    !g0345d_trace_is_exec_target() || state == NULL || !is_saved_state64(state) ||
+@@ -2493,5 +2493,34 @@
+         g0345d_gic_value("IRQ8 RETPC", pc, 30);
+         g0345d_gic_value("IRQ8 RETPSR", psr, 31);
+         g0345d_irq_probe_stage(0x70U);
+     }
+ }
++
++/* V86: first matching saved-EL0 entry after selected IRQ late-phase claim.
++ * Reuse diagnostic next_entry_seen monotonically:0 initial,1 POST8 claimed,
++ * 2 POSTIRQ claimed. No reset or native exception-control dependency.
++ * Phase4 is published before late drawing. Saved-state pointer is non-owning;
++ * missing capture never proves ERET failure, and IRQ ESR/FAR may be stale.
++ */
++__attribute__((noinline)) static void
++g0345d_post_irq_entry_probe(arm_saved_state_t *state, uint64_t handler)
++{
++    if (os_atomic_load(&g0345d_irq_progress_phase, acquire) != 4U ||
++        os_atomic_load(&g0345d_next_entry_seen, relaxed) != 1U || state == NULL ||
++        os_atomic_load(&g0345d_irq_selected_state, acquire) != (uint64_t)(uintptr_t)state ||
++        !g0345d_post_fault_context(state)) { return; }
++    const uint32_t fault_n = os_atomic_load(&g0345d_fault_seen, relaxed);
++    if (fault_n < 8U || !os_atomic_cmpxchg(&g0345d_next_entry_seen, 1U, 2U, relaxed)) { return; }
++    const uint64_t pc = get_saved_state_pc(state);
++    const uint64_t psr = get_saved_state_cpsr(state);
++    const uint64_t sp = get_saved_state_sp(state);
++    const uint64_t esr = get_saved_state_esr(state);
++    const uint64_t far = get_saved_state_far(state);
++    g0345d_gic_value("POSTIRQ FLEH", handler, 14);
++    g0345d_gic_value("POSTIRQ PC", pc, 15);
++    g0345d_gic_value("POSTIRQ PSR", psr, 17);
++    g0345d_gic_value("POSTIRQ SP", sp, 18);
++    g0345d_gic_value("POSTIRQ ESR", esr, 1);
++    g0345d_gic_value("POSTIRQ FAR", far, 37);
++    g0345d_gic_value("POSTIRQ DONE", fault_n, 36);
++}

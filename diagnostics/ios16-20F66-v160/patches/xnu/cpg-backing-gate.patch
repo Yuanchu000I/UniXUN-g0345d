@@ -1,0 +1,133 @@
+--- a/bsd/sys/disk.h
++++ b/bsd/sys/disk.h
+@@ -291,6 +291,21 @@
+ typedef dk_memdev_info_t memdev_info_t;
+ 
+ #define DKIOCGETMEMDEVINFO                    _IOR('d', 90, dk_memdev_info_t)
++
++/* Private read-only query used by mockfs to distinguish logical media size
++ * from the resident CPG backing range. It never authorizes direct mapping.
++ */
++typedef struct {
++	uint32_t version;
++	uint32_t flags;
++	uint64_t logical_bytes;
++	uint64_t backing_bytes;
++	uint64_t reserved;
++} dk_n4k_cpg_info_t;
++
++#define DK_N4K_CPG_INFO_VERSION               1U
++#define DK_N4K_CPG_INFO_COMPRESSED            0x00000001U
++#define DKIOCGETN4KCPGINFO                    _IOR('d', 94, dk_n4k_cpg_info_t)
+ #endif /* XNU_KERNEL_PRIVATE */
+ #ifdef PRIVATE
+ typedef struct _dk_cs_pin {
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -525,6 +525,7 @@
+ 	u_int64_t *o;
+ 	int devid;
+ 	dk_memdev_info_t * memdev_info;
++	dk_n4k_cpg_info_t * cpg_info;
+ 
+ 	devid = minor(dev);                                                                     /* Get minor device number */
+ 
+@@ -538,6 +539,7 @@
+ 	f = (u_int32_t*)data;
+ 	o = (u_int64_t *)data;
+ 	memdev_info = (dk_memdev_info_t *) data;
++	cpg_info = (dk_n4k_cpg_info_t *) data;
+ 
+ 	switch (cmd) {
+ 	case DKIOCGETMAXBLOCKCOUNTREAD:
+@@ -582,6 +584,16 @@
+ 		}
+ 		*o = ((mdev[devid].mdCompressed ? mdev[devid].mdCompressed->core.logical :
+ 		    ((uint64_t)mdev[devid].mdSize << 12)) + mdev[devid].mdSecsize - 1) / mdev[devid].mdSecsize;
++		break;
++
++	case DKIOCGETN4KCPGINFO:
++		if (!(mdev[devid].mdFlags & mdInited)) return ENXIO;
++		if (!mdev[devid].mdCompressed) return ENOTTY;
++		cpg_info->version = DK_N4K_CPG_INFO_VERSION;
++		cpg_info->flags = DK_N4K_CPG_INFO_COMPRESSED;
++		cpg_info->logical_bytes = mdev[devid].mdCompressed->core.logical;
++		cpg_info->backing_bytes = (uint64_t)mdev[devid].mdSize << 12;
++		cpg_info->reserved = 0;
+ 		break;
+ 
+ 	/*
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -83,8 +83,10 @@
+ 	uint8_t raw_header[N4K_V2_HEADER] = {0};
+ 	buf_t header_buf = NULL;
+ 	boolean_t test_image = FALSE;
++	boolean_t compressed_input = FALSE;
+ 	mockfs_mount_t mnt;
+ 	dk_memdev_info_t memdev_info;
++	dk_n4k_cpg_info_t cpg_info = {0};
+ 	uint64_t bytes = rvp->v_specinfo->si_devsize;
+ 
+ 	mnt = kalloc_type(struct mockfs_mount, Z_WAITOK | Z_ZERO);
+@@ -101,6 +103,16 @@
+ 		mnt->mockfs_memdev_base = memdev_info.mi_base;
+ 		mnt->mockfs_memdev_size = memdev_info.mi_size;
+ 	}
++	rvalue = VNOP_IOCTL(rvp, DKIOCGETN4KCPGINFO, (caddr_t)&cpg_info, 0, NULL);
++	if (!rvalue) {
++		compressed_input = TRUE;
++	} else if (rvalue == ENOTTY || rvalue == ENOTSUP) {
++		/* Older and ordinary devices are bounded by their logical media size. */
++		rvalue = 0;
++	} else {
++		/* A failed capability query from a device is not treated as plain media. */
++		goto done;
++	}
+ 	if (bytes < 4096) { rvalue = EINVAL; goto done; }
+ 	rvalue = buf_meta_bread(rvp, 0, 4096, vfs_context_ucred(ctx), &header_buf);
+ 	if (!rvalue) {
+@@ -112,8 +124,9 @@
+ 
+ 	if (!memcmp(raw_header, "N4KROOT", 8) && n4k_v2_u32(raw_header + 8) == 2) {
+ 		uint32_t metadata_bytes;
+-		/* Transport is still the proven small RAMDisk. No capacity expansion here. */
+-		if (bytes > 32 * 1024 * 1024 ||
++		/* Bound resident storage; validate the filesystem against logical bytes. */
++		if (n4k_v2_mount_limit(bytes, compressed_input, cpg_info.version, cpg_info.flags,
++		    cpg_info.logical_bytes, cpg_info.backing_bytes, 32 * 1024 * 1024) ||
+ 		    n4k_v2_metadata(raw_header, sizeof(raw_header), bytes, &metadata_bytes)) {
+ 			rvalue = EINVAL; goto done;
+ 		}
+--- a/bsd/miscfs/mockfs/mockfs_rootv2.h
++++ b/bsd/miscfs/mockfs/mockfs_rootv2.h
+@@ -18,6 +18,29 @@
+ #define N4K_V2_MAX_IMAGE 0x100000000ULL
+ #define N4K_V2_DIR 1U
+ #define N4K_V2_FILE 2U
++#define N4K_V2_CPG_INFO_VERSION 1U
++#define N4K_V2_CPG_INFO_COMPRESSED 1U
++
++/* Return the size charged against the bounded mount transport. A recognized
++ * CPG must agree exactly with the block device's logical size; its stored
++ * range is used only for the backing limit, never as filesystem length.
++ */
++static inline int n4k_v2_mount_limit(uint64_t logical_bytes, int compressed,
++    uint32_t version, uint32_t flags, uint64_t reported_logical_bytes,
++    uint64_t backing_bytes, uint64_t maximum_bytes) {
++	uint64_t charged_bytes;
++	if (!logical_bytes || !maximum_bytes) return 1;
++	if (!compressed) {
++		charged_bytes = logical_bytes;
++	} else {
++		if (version != N4K_V2_CPG_INFO_VERSION ||
++		    flags != N4K_V2_CPG_INFO_COMPRESSED ||
++		    reported_logical_bytes != logical_bytes ||
++		    backing_bytes < 4096 || (backing_bytes & 4095)) return 1;
++		charged_bytes = backing_bytes;
++	}
++	return charged_bytes > maximum_bytes;
++}
+ 
+ static inline uint16_t n4k_v2_u16(const uint8_t *p) {
+ 	return (uint16_t)p[0] | (uint16_t)p[1] << 8;

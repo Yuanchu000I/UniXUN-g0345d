@@ -1,0 +1,124 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -468,6 +468,29 @@
+ void
+ machine_startup(__unused boot_args * args)
+ {
++	/* Diagnostic startup_entry_v24: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #19712\n"
++	    "movk x9, #33614, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #0\n"
++	    "mov w12, #144\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ #if defined(HAS_IPI) && (DEVELOPMENT || DEBUG)
+ 	if (!PE_parse_boot_argn("fastipi", &gFastIPI, sizeof(gFastIPI))) {
+ 		gFastIPI = 1;
+@@ -476,6 +499,29 @@
+ 
+ 
+ 	machine_conf();
++	/* Diagnostic machine_conf_return_v24: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #20522\n"
++	    "movk x9, #33614, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #255\n"
++	    "mov w12, #224\n"
++	    "mov w13, #0\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 
+ 	/*
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -423,6 +423,29 @@
+ void
+ kernel_bootstrap(void)
+ {
++	/* Diagnostic bootstrap_entry_v24: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #21332\n"
++	    "movk x9, #33614, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #224\n"
++	    "mov w12, #80\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	kern_return_t   result;
+ 	thread_t        thread;
+ 	char            namep[16];
+@@ -434,6 +457,29 @@
+ 	kernel_bootstrap_log("vm_mem_bootstrap");
+ 	vm_mem_bootstrap();
+ 
++	/* Diagnostic vm_mem_return_v24: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #22142\n"
++	    "movk x9, #33614, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #80\n"
++	    "mov w12, #255\n"
++	    "mov w13, #64\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	machine_info.memory_size = (uint32_t)mem_size;
+ #if XNU_TARGET_OS_OSX
+ 	machine_info.max_mem = max_mem_actual;

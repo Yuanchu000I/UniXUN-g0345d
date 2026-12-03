@@ -1,0 +1,11 @@
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -78,7 +78,7 @@
+ 	// race conditions because they are not thread-safe.
+ 	if (!gicd_base) {
+ 		// Find GIC DT node
+-		error = SecureDTLookupEntry(NULL, "/arm-io/gic", &entry);
++		error = SecureDTLookupEntry(NULL, "/arm-io/intc", &entry);
+ 		if (error != kSuccess) {
+ 			panic("%s: cannot find GIC node in DT", __func__);
+ 		}

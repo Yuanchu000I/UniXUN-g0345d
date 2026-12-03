@@ -1,0 +1,151 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -104,6 +104,128 @@
+ 	(void)value;
+ }
+ 
++/* G0345D v29: bounded status text using the inherited Device/XN alias.
++ * Boot_Video is zero on the observed darkboot path, so no dimensions or
++ * address from it are used. phystokv() is for managed RAM and does not
++ * describe this separately mapped framebuffer. AT S1E1W checks every page
++ * before enabling writes. No mappings or console callbacks are changed.
++ */
++extern unsigned char iso_font[256 * 16];
++void g0345d_trace(const char *label);
++#define G0345D_CON_BASE 0xffffff8083401000UL
++#define G0345D_CON_PA   0x83401000UL
++#define G0345D_CON_WIDTH 1080U
++#define G0345D_CON_STRIDE 3240U
++#define G0345D_CON_FIRST 320U
++#define G0345D_CON_LAST 416U
++#define G0345D_CON_COLS 67U
++static unsigned int g0345d_con_ready;
++
++static __attribute__((noinline)) void
++g0345d_con_px(unsigned int x, unsigned int y, unsigned int on)
++{
++	if (x >= G0345D_CON_WIDTH || y < G0345D_CON_FIRST || y >= G0345D_CON_LAST) {
++		return;
++	}
++	volatile unsigned char *p = (volatile unsigned char *)(G0345D_CON_BASE +
++	    (unsigned long)y * G0345D_CON_STRIDE + (unsigned long)x * 3U);
++	unsigned char v = on ? 255U : 0U;
++	p[0] = v;
++	p[1] = v;
++	p[2] = v;
++}
++
++static __attribute__((noinline)) void
++g0345d_con_sync(unsigned int row)
++{
++	/* Cache operations cover only the 32 rows just drawn, rounded to 64B.
++	 * All rounded addresses remain inside the inherited 2MiB leaf. */
++	if (row < G0345D_CON_FIRST || row > G0345D_CON_LAST - 32U) {
++		return;
++	}
++	unsigned long p = (G0345D_CON_BASE + (unsigned long)row * G0345D_CON_STRIDE) & ~63UL;
++	unsigned long end = G0345D_CON_BASE + (unsigned long)(row + 32U) * G0345D_CON_STRIDE;
++	for (; p < end; p += 64U) {
++		__asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++static __attribute__((noinline)) void
++g0345d_con_line(const char *label, unsigned int row)
++{
++	if (label == NULL || row < G0345D_CON_FIRST || row > G0345D_CON_LAST - 32U) {
++		return;
++	}
++	/* At most 67 byte reads; stop reading after NUL/newline. Render all
++	 * columns including spaces to remove stale text, without wrapping. */
++	unsigned int ended = 0;
++	for (unsigned int col = 0; col < G0345D_CON_COLS; col++) {
++		unsigned char c = ' ';
++		if (!ended) {
++			c = (unsigned char)label[col];
++			if (c == 0 || c == '\n' || c == '\r') {
++				ended = 1;
++				c = ' ';
++			} else if (c < 32U || c > 126U) {
++				c = '?';
++			}
++		}
++		const unsigned char *glyph = &iso_font[(unsigned int)c * 16U];
++		for (unsigned int gy = 0; gy < 16U; gy++) {
++			for (unsigned int gx = 0; gx < 8U; gx++) {
++				unsigned int on = (glyph[gy] >> gx) & 1U;
++				for (unsigned int sy = 0; sy < 2U; sy++) {
++					for (unsigned int sx = 0; sx < 2U; sx++) {
++						g0345d_con_px(col * 16U + gx * 2U + sx,
++						    row + gy * 2U + sy, on);
++					}
++				}
++			}
++		}
++	}
++	g0345d_con_sync(row);
++}
++
++static __attribute__((noinline)) void
++g0345d_con_init(void)
++{
++	g0345d_con_ready = 0;
++	unsigned long saved_par;
++	__asm__ volatile("mrs %0, par_el1" : "=r"(saved_par));
++	/* Check write translation of every touched page, including cache-line
++	 * rounding. PAR.F is failure; PAR.PA must equal the audited PA page. */
++	unsigned long first = (G0345D_CON_BASE + 320UL * 3240UL) & ~4095UL;
++	unsigned long end = G0345D_CON_BASE + 416UL * 3240UL;
++	unsigned int valid = 1;
++	for (unsigned long va = first; va < end; va += 4096UL) {
++		unsigned long par;
++		__asm__ volatile("at s1e1w, %1\n\tisb\n\tmrs %0, par_el1"
++		    : "=r"(par) : "r"(va) : "memory");
++		if ((par & 1UL) || (par & 0x0000fffffffff000UL) !=
++		    ((va - G0345D_CON_BASE + G0345D_CON_PA) & ~4095UL)) {
++			valid = 0;
++			break;
++		}
++	}
++	__asm__ volatile("msr par_el1, %0\n\tisb" :: "r"(saved_par) : "memory");
++	if (!valid) {
++		return;
++	}
++	g0345d_con_ready = 1;
++	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
++	g0345d_con_line("G0345D XNU IOS16.5 V29", 352U);
++	g0345d_trace("arm_vm_init returned");
++}
++
++__attribute__((noinline)) void
++g0345d_trace(const char *label)
++{
++	if (g0345d_con_ready && label != NULL) {
++		g0345d_con_line(label, 384U);
++	}
++}
++
+ extern void     patch_low_glo(void);
+ extern int      serial_init(void);
+ extern void sleep_token_buffer_init(void);
+@@ -764,6 +886,8 @@
+ 	    "b.ne 1b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
++
++	g0345d_con_init();
+ 
+ 	if (debug_boot_arg) {
+ 		patch_low_glo();
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -222,6 +222,8 @@
+ static inline void
+ kernel_bootstrap_log(const char *message)
+ {
++	extern void g0345d_trace(const char *label);
++	g0345d_trace(message);
+ 	if ((startup_debug & STARTUP_DEBUG_VERBOSE) &&
+ 	    startup_phase >= STARTUP_SUB_KPRINTF) {
+ 		kprintf("kernel_bootstrap: %s\n", message);

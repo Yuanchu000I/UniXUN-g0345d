@@ -1,0 +1,143 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V76", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V77", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V76 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V77 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -954,10 +954,17 @@
+ 	ldr		x4, [x3, ACT_CPUDATAP]				// Reload CPU data pointer
+ L_skip_user_set_debug_state:
+ 	ldrsh	x0, [x4, CPU_NUMBER_GS]
+ 	msr		TPIDR_EL0, x0
+ 
++	/* V77: after debug/TPIDR setup, before native saved-register restoration.
++	 * Keep x21/x28 callee-saved and reload the live thread pointer x3. */
++	mov		x0, x21
++	PUSH_FRAME
++	bl		EXT(g0345d_late_return_to_user_probe)
++	POP_FRAME
++	mrs		x3, TPIDR_EL1
+ 
+ 	b		exception_return_unint_tpidr_x3
+ 
+ exception_return:
+ 	msr		DAIFSet, #DAIFSC_ALL				// Disable exceptions
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -228,11 +228,10 @@
+ 	g0345d_userland_stage(0x100U, esr);
+ }
+ 
+ /* V76: rolling target-thread EL0 abort observation; original VM policy stays. */
+ static uint32_t g0345d_fault_seen;
+-
+ __attribute__((noinline)) static void
+ g0345d_user_fault_stage(unsigned int stage, uint64_t value)
+ {
+ 	if (stage < 0x107U || stage > 0x10cU ||
+ 	    !g0345d_trace_is_exec_target() || !g0345d_trace_is_pid1() ||
+@@ -246,11 +245,10 @@
+ 	/* V72: publish only after the selected original success boundary was drawn. */
+ 	if (stage == 0x10aU && value == 0) {
+ 		os_atomic_store(&g0345d_post_fault_ready, 1U, release);
+ 	}
+ }
+-
+ __attribute__((noinline)) static boolean_t
+ g0345d_begin_user_fault_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
+ 	if ((ESR_EC(esr) != ESR_EC_IABORT_EL0 && ESR_EC(esr) != ESR_EC_DABORT_EL0) || !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+@@ -269,24 +267,21 @@
+ 	g0345d_gic_value("ABORT PC", get_saved_state_pc(state), 2);
+ 	g0345d_gic_value("ABORT SP", get_saved_state_sp(state), 3);
+ 	g0345d_gic_value("ABORT N", (uint64_t)previous + 1U, 6);
+ 	return TRUE;
+ }
+-
+ /* V76: latest return context; independent first-class and SVC captures. */
+ static uint32_t g0345d_post_return_seen;
+ static uint32_t g0345d_post_sync_seen[2];
+ static uint32_t g0345d_post_svc_seen;
+-
+ __attribute__((noinline)) static boolean_t
+ g0345d_post_fault_context(arm_saved_state_t *state)
+ {
+ 	return os_atomic_load(&g0345d_post_fault_ready, acquire) &&
+ 	       g0345d_trace_is_exec_target() && state != NULL && is_saved_state64(state) &&
+ 	       PSR64_IS_USER64(get_saved_state_cpsr(state)) && g0345d_trace_is_pid1();
+ }
+-
+ __attribute__((noinline)) static void
+ g0345d_post_fault_return_probe(arm_saved_state_t *state)
+ {
+ 	if (!g0345d_post_fault_context(state)) {
+ 		return;
+@@ -294,11 +289,10 @@
+ 	os_atomic_store(&g0345d_post_return_seen, 1U, relaxed);
+ 	g0345d_gic_value("RETURN PC", get_saved_state_pc(state), 11);
+ 	g0345d_gic_value("RETURN SP", get_saved_state_sp(state), 12);
+ 	g0345d_gic_value("RETURN PSR", get_saved_state_cpsr(state), 13);
+ }
+-
+ __attribute__((noinline)) static void
+ g0345d_post_fault_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
+ 	if (!g0345d_post_fault_context(state)) {
+ 		return;
+@@ -306,11 +300,10 @@
+ 	if (ESR_EC(esr) == ESR_EC_SVC_64 &&
+ 	    os_atomic_cmpxchg(&g0345d_post_svc_seen, 0U, 1U, relaxed)) {
+ 		g0345d_gic_value("SVC PC", get_saved_state_pc(state), 33);
+ 		g0345d_gic_value("SVC NR", (uint64_t)(uint32_t)get_saved_state_svc_number(state), 36);
+ 	}
+-
+ 	/* V73: each exception class gets its own one-shot, independent of fetch count. */
+ 	unsigned int slot = ESR_EC(esr) == ESR_EC_IABORT_EL0 ? 0U : 1U;
+ 	if (os_atomic_cmpxchg(&g0345d_post_sync_seen[slot], 0U, 1U, relaxed)) {
+ 		if (slot == 0) {
+ 			g0345d_gic_value("FETCH PC", get_saved_state_pc(state), 14);
+@@ -324,11 +317,18 @@
+ 			g0345d_gic_value("OTHER SP", get_saved_state_sp(state), 35);
+ 		}
+ 		return;
+ 	}
+ }
+-
++/* V77: late no_asts observation; count is a snapshot, not a return token. */
++void g0345d_late_return_to_user_probe(arm_saved_state_t *state);
++__attribute__((noinline)) void g0345d_late_return_to_user_probe(arm_saved_state_t *state)
++{
++	if (!g0345d_post_fault_context(state)) { return; }
++	g0345d_gic_value("LATE PC", get_saved_state_pc(state), 38);
++	g0345d_gic_value("LATE N", os_atomic_load(&g0345d_fault_seen, relaxed), 39);
++}
+ void sleh_irq(arm_saved_state_t *);
+ void sleh_fiq(arm_saved_state_t *);
+ void sleh_serror(arm_context_t *context, uint32_t esr, vm_offset_t far);
+ void sleh_invalid_stack(arm_context_t *context, uint32_t esr, vm_offset_t far) __dead2;
+ 

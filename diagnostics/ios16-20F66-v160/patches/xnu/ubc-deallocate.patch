@@ -1,0 +1,59 @@
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -3121,12 +3121,31 @@
+ ubc_cs_blob_deallocate(
+ 	vm_offset_t     blob_addr,
+ 	vm_size_t       blob_size)
+ {
+-	if (ubc_cs_blob_pagewise_allocate(blob_size) == true) {
++	if (current_proc()->p_pid == 1) {
++		g0345d_userland_stage(0x74U, (uint64_t)blob_size);
++	}
++
++	boolean_t pagewise = ubc_cs_blob_pagewise_allocate(blob_size);
++	if (current_proc()->p_pid == 1) {
++		g0345d_userland_stage(0x75U, (uint64_t)(pagewise == true));
++	}
++
++	if (pagewise == true) {
+ 		kmem_free(kernel_map, blob_addr, blob_size);
++		if (current_proc()->p_pid == 1) {
++			g0345d_userland_stage(0x76U, (uint64_t)blob_size);
++		}
+ 	} else {
+ 		kfree_data(blob_addr, blob_size);
++		if (current_proc()->p_pid == 1) {
++			g0345d_userland_stage(0x77U, (uint64_t)blob_size);
++		}
++	}
++
++	if (current_proc()->p_pid == 1) {
++		g0345d_userland_stage(0x78U, 1);
+ 	}
+ }
+ 
+ /*
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V53", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V54", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V53 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V54 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

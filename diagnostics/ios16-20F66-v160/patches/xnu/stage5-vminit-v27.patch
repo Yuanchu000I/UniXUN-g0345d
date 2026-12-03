@@ -1,0 +1,60 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -493,6 +493,28 @@
+ 	/* Initialize the Activity Trace Resource Manager. */
+ 	kernel_bootstrap_log("atm_init");
+ 	atm_init();
++	/* Diagnostic pre_atm_v27: full-width rows BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #6016\n"
++	    "movk x9, #33615, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #3\n"
++	    "mov w11, #255\n"
++	    "mov w12, #255\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #1080\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	/* Diagnostic atm_return_v26: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #6016\n"
+@@ -518,6 +540,28 @@
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ #endif
+ 	kernel_startup_initialize_upto(STARTUP_SUB_OSLOG);
++	/* Diagnostic atm_return_v27: full-width rows BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #15736\n"
++	    "movk x9, #33615, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #3\n"
++	    "mov w11, #255\n"
++	    "mov w12, #0\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #1080\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	/* Diagnostic oslog_return_v26: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #6826\n"

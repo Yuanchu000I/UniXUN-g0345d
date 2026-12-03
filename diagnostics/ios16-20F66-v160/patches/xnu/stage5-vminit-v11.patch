@@ -1,0 +1,94 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1828,6 +1828,22 @@
+ 	/*
+ 	 * Get the virtual and physical kernel-managed memory base from boot_args.
+ 	 */
++	/* Diagnostic vm_enter: write a bounded band via the bootstrap TTBR0 map. */
++	__asm__ volatile(
++	    "movz x9, #19712\n"
++	    "movk x9, #33614, lsl #16\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #128\n"
++	    "mov w12, #255\n"
++	    "mov w13, #16\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	gVirtBase = args->virtBase;
+ 	gPhysBase = args->physBase;
+ #if KASAN
+@@ -1987,6 +2003,22 @@
+ 	arm_vm_expand_kernel_el0_mappings();
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
++	/* Diagnostic vm_initial_tables: write a bounded band via the bootstrap TTBR0 map. */
++	__asm__ volatile(
++	    "movz x9, #57856\n"
++	    "movk x9, #33615, lsl #16\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #128\n"
++	    "mov w12, #48\n"
++	    "mov w13, #255\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	/*
+ 	 * Now retrieve addresses for various segments from kernel mach-o header
+ 	 */
+@@ -2095,6 +2127,22 @@
+ 	vm_prelink_edata = segPRELINKDATAB + segSizePRELINKDATA;
+ 
+ 	arm_vm_prot_init(args);
++	/* Diagnostic vm_prot_return: write a bounded band via the bootstrap TTBR0 map. */
++	__asm__ volatile(
++	    "movz x9, #30464\n"
++	    "movk x9, #33617, lsl #16\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #255\n"
++	    "mov w12, #224\n"
++	    "mov w13, #32\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 
+ 	/*
+ 	 * Initialize the page tables for the low globals:
+@@ -2141,6 +2189,22 @@
+ 	arm_set_user_tbi();
+ 
+ 	arm_vm_physmap_init(args);
++	/* Diagnostic vm_physmap_return: write a bounded band via the bootstrap TTBR0 map. */
++	__asm__ volatile(
++	    "movz x9, #3072\n"
++	    "movk x9, #33619, lsl #16\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #255\n"
++	    "mov w12, #72\n"
++	    "mov w13, #48\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
+ 
+ #if XNU_MONITOR

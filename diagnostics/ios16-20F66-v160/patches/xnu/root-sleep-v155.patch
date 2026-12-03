@@ -1,0 +1,252 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1954,7 +1954,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V154 ROOT WAIT", 0);
++		g0345d_batch_cell("G0345D XNU V155 ROOT SLEEP", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -2056,6 +2056,9 @@
+ /* V154: root-wait diagnostics use the existing validated grid only.
+  * No sleep, allocation, service publication, timeout or root policy changes.
+  * The IOBSD waiter owns cells16..19 after bsd_autoconf completes. */
++/* V155: identity gates only, never synchronization or scheduling state. */
++volatile uintptr_t g0345d_root_sleep_event;
++volatile uintptr_t g0345d_root_sleep_thread;
+ void g0345d_root_wait_event(unsigned int step, uint64_t value);
+ __attribute__((noinline)) void
+ g0345d_root_wait_event(unsigned int step, uint64_t value)
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -6401,6 +6401,8 @@
+ }
+ 
+ extern "C" void g0345d_root_wait_event(unsigned int, uint64_t);
++extern "C" volatile uintptr_t g0345d_root_sleep_event;
++extern "C" volatile uintptr_t g0345d_root_sleep_thread;
+ 
+ IOService *
+ IOService::waitForMatchingServiceWithToken( OSDictionary * matching,
+@@ -6492,9 +6494,17 @@
+ 			AbsoluteTime deadline;
+ 			nanoseconds_to_absolutetime(timeout, &deadline);
+ 			clock_absolutetime_interval_to_deadline(deadline, &deadline);
+-			if (g0345dTraceRootWait) { g0345d_root_wait_event(0x217U, deadline); }
++			if (g0345dTraceRootWait) {
++				g0345d_root_sleep_thread = (uintptr_t)current_thread();
++				g0345d_root_sleep_event = (uintptr_t)&result;
++				g0345d_root_wait_event(0x217U, deadline);
++			}
+ 			SLEEPNOTIFYTO(&result, deadline);
+-			if (g0345dTraceRootWait) { g0345d_root_wait_event(0x218U, result ? 1 : 0); }
++			if (g0345dTraceRootWait) {
++				g0345d_root_sleep_event = 0;
++				g0345d_root_sleep_thread = 0;
++				g0345d_root_wait_event(0x218U, result ? 1 : 0);
++			}
+ 		} else {
+ 			SLEEPNOTIFY(&result);
+ 		}
+--- a/iokit/Kernel/IOLocks.cpp
++++ b/iokit/Kernel/IOLocks.cpp
+@@ -274,6 +274,11 @@
+ 	return res;
+ }
+ 
++/* V155: restrict diagnostics to the IOBSD event/owner selected in IOService. */
++extern volatile uintptr_t g0345d_root_sleep_event;
++extern volatile uintptr_t g0345d_root_sleep_thread;
++extern void g0345d_root_wait_event(unsigned int, uint64_t);
++
+ int
+ IORecursiveLockSleepDeadline( IORecursiveLock * _lock, void *event,
+     AbsoluteTime deadline, UInt32 interType)
+@@ -281,13 +286,19 @@
+ 	_IORecursiveLock * lock = (_IORecursiveLock *)_lock;
+ 	UInt32 count = lock->count;
+ 	int res;
++	const bool traceRoot = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_sleep_event == (uintptr_t)event;
++	if (traceRoot) { g0345d_root_wait_event(0x300U, count); }
+ 
+ 	assert(lock->thread == IOThreadSelf());
+ 
+ 	lock->count = 0;
+ 	lock->thread = NULL;
++	if (traceRoot) { g0345d_root_wait_event(0x301U, count); }
+ 	res = lck_mtx_sleep_deadline(&lock->mutex, LCK_SLEEP_PROMOTED_PRI, (event_t) event,
+ 	    (wait_interrupt_t) interType, __OSAbsoluteTime(deadline));
++
++	if (traceRoot) { g0345d_root_wait_event(0x302U, (uint64_t)res); }
+ 
+ 	// Must re-establish the recursive lock no matter why we woke up
+ 	// otherwise we would potentially leave the return path corrupted.
+@@ -295,6 +306,7 @@
+ 	assert(lock->count == 0);
+ 	lock->thread = IOThreadSelf();
+ 	lock->count = count;
++	if (traceRoot) { g0345d_root_wait_event(0x303U, (uint64_t)res); }
+ 	return res;
+ }
+ 
+--- a/osfmk/kern/locks.c
++++ b/osfmk/kern/locks.c
+@@ -1151,6 +1151,11 @@
+ /*
+  * Routine:	lck_mtx_sleep_deadline
+  */
++/* V155: restrict diagnostics to the IOBSD event/owner selected in IOService. */
++extern volatile uintptr_t g0345d_root_sleep_event;
++extern volatile uintptr_t g0345d_root_sleep_thread;
++extern void g0345d_root_wait_event(unsigned int, uint64_t);
++
+ wait_result_t
+ lck_mtx_sleep_deadline(
+ 	lck_mtx_t               *lck,
+@@ -1161,6 +1166,9 @@
+ {
+ 	wait_result_t           res;
+ 	thread_pri_floor_t      token;
++	const boolean_t traceRoot = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_sleep_event == (uintptr_t)event;
++	if (traceRoot) { g0345d_root_wait_event(0x310U, deadline); }
+ 
+ 	KERNEL_DEBUG(MACHDBG_CODE(DBG_MACH_LOCKS, LCK_MTX_SLEEP_DEADLINE_CODE) | DBG_FUNC_START,
+ 	    VM_KERNEL_UNSLIDE_OR_PERM(lck), (int)lck_sleep_action, VM_KERNEL_UNSLIDE_OR_PERM(event), (int)interruptible, 0);
+@@ -1173,18 +1181,25 @@
+ 		/*
+ 		 * See lck_mtx_sleep().
+ 		 */
++		if (traceRoot) { g0345d_root_wait_event(0x311U, 0); }
+ 		token = thread_priority_floor_start();
+-	}
+-
++		if (traceRoot) { g0345d_root_wait_event(0x312U, 0); }
++	}
++
++	if (traceRoot) { g0345d_root_wait_event(0x313U, deadline); }
+ 	res = assert_wait_deadline(event, interruptible, deadline);
++	if (traceRoot) { g0345d_root_wait_event(0x314U, (uint64_t)res); }
+ 	if (res == THREAD_WAITING) {
+ 		lck_mtx_unlock(lck);
++		if (traceRoot) { g0345d_root_wait_event(0x315U, 0); }
+ 		res = thread_block(THREAD_CONTINUE_NULL);
++		if (traceRoot) { g0345d_root_wait_event(0x316U, (uint64_t)res); }
+ 		if (!(lck_sleep_action & LCK_SLEEP_UNLOCK)) {
+ 			if ((lck_sleep_action & LCK_SLEEP_SPIN)) {
+ 				lck_mtx_lock_spin(lck);
+ 			} else {
+ 				lck_mtx_lock(lck);
++			if (traceRoot) { g0345d_root_wait_event(0x317U, (uint64_t)res); }
+ 			}
+ 		}
+ 	} else if (lck_sleep_action & LCK_SLEEP_UNLOCK) {
+@@ -1192,11 +1207,13 @@
+ 	}
+ 
+ 	if (lck_sleep_action & LCK_SLEEP_PROMOTED_PRI) {
++		if (traceRoot) { g0345d_root_wait_event(0x318U, (uint64_t)res); }
+ 		thread_priority_floor_end(&token);
+ 	}
+ 
+ 	KERNEL_DEBUG(MACHDBG_CODE(DBG_MACH_LOCKS, LCK_MTX_SLEEP_DEADLINE_CODE) | DBG_FUNC_END, (int)res, 0, 0, 0, 0);
+ 
++	if (traceRoot) { g0345d_root_wait_event(0x319U, (uint64_t)res); }
+ 	return res;
+ }
+ 
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -802,6 +802,11 @@
+  *	Thread wait timer expiration.
+  *	Runs in timer interrupt context with interrupts disabled.
+  */
++/* V155: restrict diagnostics to the IOBSD event/owner selected in IOService. */
++extern volatile uintptr_t g0345d_root_sleep_event;
++extern volatile uintptr_t g0345d_root_sleep_thread;
++extern void g0345d_root_wait_event(unsigned int, uint64_t);
++
+ void
+ thread_timer_expire(void *p0, __unused void *p1)
+ {
+@@ -811,6 +816,9 @@
+ 
+ 	assert(ml_get_interrupts_enabled() == FALSE);
+ 
++	const boolean_t traceRoot = g0345d_root_sleep_thread != 0 &&
++	    g0345d_root_sleep_thread == (uintptr_t)thread;
++	if (traceRoot) { g0345d_root_wait_event(0x370U, thread->wait_timer_armed ? 1 : 0); }
+ 	thread_lock(thread);
+ 
+ 	if (thread->wait_timer_armed) {
+@@ -822,6 +830,7 @@
+ 	thread->wait_timer_active--;
+ 
+ 	thread_unlock(thread);
++	if (traceRoot) { g0345d_root_wait_event(0x371U, (uint64_t)thread->wait_result); }
+ }
+ 
+ /*
+@@ -1297,6 +1306,9 @@
+ 	thread_t                        thread = current_thread();
+ 	wait_result_t           wresult;
+ 	spl_t                           s;
++	const boolean_t traceRoot = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_sleep_event == (uintptr_t)event;
++	if (traceRoot) { g0345d_root_wait_event(0x330U, deadline); }
+ 
+ 	if (__improbable(event == NO_EVENT)) {
+ 		panic("%s() called with NO_EVENT", __func__);
+@@ -1305,7 +1317,9 @@
+ 	struct waitq *waitq;
+ 	waitq = global_eventq(event);
+ 
++	if (traceRoot) { g0345d_root_wait_event(0x331U, 0); }
+ 	s = splsched();
++	if (traceRoot) { g0345d_root_wait_event(0x332U, 0); }
+ 	waitq_lock(waitq);
+ 
+ 	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_TRACE,
+@@ -1317,7 +1331,10 @@
+ 	    TIMEOUT_URGENCY_SYS_NORMAL, deadline,
+ 	    TIMEOUT_NO_LEEWAY, thread);
+ 	waitq_unlock(waitq);
++	/* No framebuffer writes while the waitq spin lock is held. */
++	if (traceRoot) { g0345d_root_wait_event(0x334U, (uint64_t)wresult); }
+ 	splx(s);
++	if (traceRoot) { g0345d_root_wait_event(0x335U, (uint64_t)wresult); }
+ 	return wresult;
+ }
+ 
+@@ -3806,7 +3823,11 @@
+ 	thread_t        new_thread;
+ 	spl_t           s;
+ 
++	const boolean_t traceRoot = g0345d_root_sleep_thread != 0 &&
++	    g0345d_root_sleep_thread == (uintptr_t)self;
++	if (traceRoot) { g0345d_root_wait_event(0x340U, self->state); }
+ 	s = splsched();
++	if (traceRoot) { g0345d_root_wait_event(0x341U, self->state); }
+ 
+ 	processor = current_processor();
+ 
+@@ -3834,12 +3855,16 @@
+ 	}
+ 
+ 	do {
++		if (traceRoot) { g0345d_root_wait_event(0x342U, self->state); }
+ 		thread_lock(self);
+ 		new_thread = thread_select(self, processor, &reason);
+ 		thread_unlock(self);
++		if (traceRoot) { g0345d_root_wait_event(0x343U, new_thread == self ? 1 : 0); }
+ 	} while (!thread_invoke(self, new_thread, reason));
+ 
++	if (traceRoot) { g0345d_root_wait_event(0x344U, (uint64_t)self->wait_result); }
+ 	splx(s);
++	if (traceRoot) { g0345d_root_wait_event(0x345U, (uint64_t)self->wait_result); }
+ 
+ 	return self->wait_result;
+ }

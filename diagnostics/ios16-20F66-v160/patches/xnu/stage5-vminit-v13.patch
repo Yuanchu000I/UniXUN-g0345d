@@ -1,0 +1,110 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2205,6 +2205,43 @@
+ 	    "b.ne 1b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
++	/* Diagnostic alias: share the existing, bounded Device/XN framebuffer L2.
++	 * This VA lies below the managed kernel ranges for this 39-bit profile.
++	 * No memory allocation and no change to either original switch helper.
++	 */
++	{
++		_Static_assert(ARM_PGBYTES == 4096 && ARM_TT_L1_SHIFT == 30 && ARM_TT_L2_SHIFT == 21,
++		    "v13 requires 4 KiB granules");
++		_Static_assert(((0xffffff8083400000ULL & ARM_TT_L1_INDEX_MASK) >> ARM_TT_L1_SHIFT) == 2,
++		    "v13 alias root index");
++		uint64_t diagnostic_ttbr0;
++		__asm__ volatile("mrs %0, ttbr0_el1" : "=r"(diagnostic_ttbr0));
++		const uint64_t diagnostic_tcr = get_tcr();
++		const tt_entry_t diagnostic_parent = boot_tte[2];
++		const uint64_t diagnostic_l2_pa = diagnostic_parent & ARM_TTE_TABLE_MASK;
++		const tt_entry_t diagnostic_leaf = 0x83400000ULL |
++		    (ARM_TTE_BOOT_BLOCK & ~ARM_TTE_BLOCK_ATTRINDXMASK) |
++		    ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX;
++		if ((diagnostic_ttbr0 & TTBR_BADDR_MASK) != boot_ttep ||
++		    (diagnostic_tcr & 0x3f) != 25 || ((diagnostic_tcr >> 16) & 0x3f) != 25 ||
++		    ((diagnostic_tcr >> 14) & 3) != 0 || ((diagnostic_tcr >> 30) & 3) != 2 ||
++		    (diagnostic_parent & ~ARM_TTE_TABLE_MASK) != ARM_TTE_BOOT_TABLE ||
++		    diagnostic_l2_pa < boot_ttep + 2 * ARM_PGBYTES ||
++		    diagnostic_l2_pa > boot_ttep + BOOTSTRAP_TABLE_SIZE - ARM_PGBYTES ||
++		    cpu_tte[2] != ARM_TTE_EMPTY ||
++		    physmap_base <= 0xffffff80bfffffffULL ||
++		    VM_MIN_KERNEL_ADDRESS <= 0xffffff80bfffffffULL) {
++			panic("v13 diagnostic framebuffer alias precondition");
++		}
++		const tt_entry_t *diagnostic_l2 = (const tt_entry_t *)((uintptr_t)boot_tte + (diagnostic_l2_pa - boot_ttep));
++		for (unsigned int diagnostic_i = 0; diagnostic_i < TTE_PGENTRIES; ++diagnostic_i) {
++			if (diagnostic_l2[diagnostic_i] != (diagnostic_i == 26 ? diagnostic_leaf : ARM_TTE_EMPTY)) {
++				panic("v13 diagnostic framebuffer leaf mismatch");
++			}
++		}
++		cpu_tte[2] = diagnostic_parent;
++		__asm__ volatile("dsb sy" : : : "memory");
++	}
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
+ 	/* Diagnostic vm_ttbr1_return: write a bounded band via the bootstrap TTBR0 map. */
+ 	__asm__ volatile(
+@@ -2227,9 +2264,63 @@
+ 	ml_enable_monitor();
+ #endif
+ 
++	/* Diagnostic vm_high_alias_ready: checked TTBR1 Device alias. */
++	__asm__ volatile(
++	    "movz x9, #41216\n"
++	    "movk x9, #33620, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #255\n"
++	    "mov w12, #128\n"
++	    "mov w13, #184\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
++	/* Diagnostic vm_ttbr0_return: checked TTBR1 Device alias. */
++	__asm__ volatile(
++	    "movz x9, #47104\n"
++	    "movk x9, #33612, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #255\n"
++	    "mov w12, #255\n"
++	    "mov w13, #255\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 
+ 	flush_mmu_tlb();
++	/* Diagnostic vm_tlbi_return: checked TTBR1 Device alias. */
++	__asm__ volatile(
++	    "movz x9, #14848\n"
++	    "movk x9, #33603, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #192\n"
++	    "mov w12, #80\n"
++	    "mov w13, #255\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	kva_active = TRUE;
+ 	// global table pointers may need to be different due to physical aperture remapping
+ 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));

@@ -1,0 +1,130 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V37", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V38", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V37 TC MODE", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V38 PAGEOUT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -1740,6 +1740,13 @@
+   "V36 unbind bootstrap enter",
+   "V36 free delayed pages enter",
+   "V36 pageout daemon enter",
++  "V38 pageout thread setup enter",
++  "V38 paging parameters and queues enter",
++  "V38 external pageout thread enter",
++  "V38 GC thread start enter",
++  "V38 reaper initialization enter",
++  "V38 compressor initialization enter",
++  "V38 pageout continue enter",
+  };
+  static const char * const after[] = {
+   "V36 trust runtime returned",
+@@ -1757,6 +1764,13 @@
+   "V36 unbind bootstrap returned",
+   "V36 free delayed pages returned",
+   "V36 pageout daemon returned",
++  "V38 pageout thread setup returned",
++  "V38 paging parameters and queues returned",
++  "V38 external pageout thread returned",
++  "V38 GC thread start returned",
++  "V38 reaper initialization returned",
++  "V38 compressor initialization returned",
++  "V38 pageout continue returned",
+  };
+  if (stage >= sizeof(before) / sizeof(before[0])) {
+   return;
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -5055,9 +5055,12 @@
+ }
+ STARTUP(EARLY_BOOT, STARTUP_RANK_MIDDLE, vm_pageout_create_gc_thread);
+ 
++extern void g0345d_boot_step(unsigned int, boolean_t);
++
+ void
+ vm_pageout(void)
+ {
++	g0345d_boot_step(15U, FALSE);
+ 	thread_t        self = current_thread();
+ 	thread_t        thread;
+ 	kern_return_t   result;
+@@ -5130,9 +5133,11 @@
+ 	    &vm_pageout_protect_realtime,
+ 	    sizeof(vm_pageout_protect_realtime));
+ 	splx(s);
++	g0345d_boot_step(15U, TRUE);
+ 
+ 	thread_set_thread_name(current_thread(), "VM_pageout_scan");
+ 
++	g0345d_boot_step(16U, FALSE);
+ 	/*
+ 	 *	Initialize some paging parameters.
+ 	 */
+@@ -5218,6 +5223,7 @@
+ 	vm_pageout_queue_external.pgo_maxlaundry = VM_PAGE_LAUNDRY_MAX;
+ 
+ 	vm_page_queue_init(&vm_pageout_queue_internal.pgo_pending);
++	g0345d_boot_step(16U, TRUE);
+ 
+ #if DEVELOPMENT || DEBUG
+ 	bzero(&vm_pageout_queue_benchmark, sizeof(struct vm_pageout_queue));
+@@ -5239,6 +5245,7 @@
+ #endif /* DEVELOPMENT || DEBUG */
+ 	sched_cond_init(&(ethr->pgo_wakeup));
+ 
++	g0345d_boot_step(17U, FALSE);
+ 	result = kernel_thread_start_priority((thread_continue_t)vm_pageout_iothread_external,
+ 	    (void *)ethr, BASEPRI_VM,
+ 	    &(ethr->pgo_iothread));
+@@ -5246,10 +5253,13 @@
+ 		panic("vm_pageout: Unable to create external thread (%d)\n", result);
+ 	}
+ 	thread_set_thread_name(ethr->pgo_iothread, "VM_pageout_external_iothread");
+-
++	g0345d_boot_step(17U, TRUE);
++
++	g0345d_boot_step(18U, FALSE);
+ 	thread_mtx_lock(vm_pageout_gc_thread );
+ 	thread_start(vm_pageout_gc_thread );
+ 	thread_mtx_unlock(vm_pageout_gc_thread);
++	g0345d_boot_step(18U, TRUE);
+ 
+ #if VM_PRESSURE_EVENTS
+ 	result = kernel_thread_start_priority((thread_continue_t)vm_pressure_thread, NULL,
+@@ -5263,11 +5273,15 @@
+ 	thread_deallocate(thread);
+ #endif
+ 
++	g0345d_boot_step(19U, FALSE);
+ 	vm_object_reaper_init();
++	g0345d_boot_step(19U, TRUE);
+ 
+ 
+ 	if (VM_CONFIG_COMPRESSOR_IS_PRESENT) {
++		g0345d_boot_step(20U, FALSE);
+ 		vm_compressor_init();
++		g0345d_boot_step(20U, TRUE);
+ 	}
+ 
+ #if VM_PRESSURE_EVENTS
+@@ -5298,6 +5312,7 @@
+ //	vm_tests();
+ #endif /* __arm64__ */
+ 
++	g0345d_boot_step(21U, FALSE);
+ 	vm_pageout_continue();
+ 
+ 	/*

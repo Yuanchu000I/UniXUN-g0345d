@@ -1,0 +1,81 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -1504,7 +1504,14 @@
+ 	}
+ 	proc_t proc = (proc_t)get_bsdtask_info(task);
+ 
+-	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
++	/* No registered verifier/callback means no entitlement result. */
++	const amfi_t * const query_amfi = amfi;
++	const OSEntitlements_copyEntitlementAsOSObjectWithProc query =
++	    (query_amfi != NULL) ? query_amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc : NULL;
++	if (query == NULL) {
++		return NULL;
++	}
++	kern_return_t ret = query(
+ 		proc,
+ 		entitlement,
+ 		&entitlement_object);
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -1515,7 +1515,14 @@
+ 	}
+ 	proc_t proc = (proc_t)get_bsdtask_info(task);
+ 
+-	kern_return_t ret = amfi->OSEntitlements.queryEntitlementStringWithProc(
++	/* No registered verifier/callback means no entitlement result. */
++	const amfi_t * const query_amfi = amfi;
++	const OSEntitlements_queryEntitlementStringWithProc query =
++	    (query_amfi != NULL) ? query_amfi->OSEntitlements.queryEntitlementStringWithProc : NULL;
++	if (query == NULL) {
++		return false;
++	}
++	kern_return_t ret = query(
+ 		proc,
+ 		entitlement,
+ 		value);
+@@ -1611,7 +1618,14 @@
+ 	}
+ 	proc_t proc = (proc_t)get_bsdtask_info(task);
+ 
+-	kern_return_t ret = amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc(
++	/* No registered verifier/callback means no entitlement result. */
++	const amfi_t * const query_amfi = amfi;
++	const OSEntitlements_copyEntitlementAsOSObjectWithProc query =
++	    (query_amfi != NULL) ? query_amfi->OSEntitlements.copyEntitlementAsOSObjectWithProc : NULL;
++	if (query == NULL) {
++		return NULL;
++	}
++	kern_return_t ret = query(
+ 		proc,
+ 		entitlement,
+ 		&entitlement_object);
+--- a/osfmk/arm64/g0345d_fault_v104.h
++++ b/osfmk/arm64/g0345d_fault_v104.h
+@@ -23,7 +23,7 @@
+         g104_fault.valid = 1U;
+     }
+     /* Do not route these writes through the normal progress-page gate. */
+-    g0345d_gic_value("V104 FAULT", 104U, 0);
++    g0345d_gic_value("V105 FAULT", 105U, 0);
+     g0345d_gic_value("PANIC MSG PTR", g104_fault.msg, 1);
+     g0345d_gic_value("FAULT PC", g104_fault.pc, 2);
+     g0345d_gic_value("FAULT LR", g104_fault.lr, 3);
+@@ -44,5 +44,5 @@
+         g0345d_gic_value(names[n], g104_fault.x[regs[n]], cell);
+     }
+     g104_fault.complete = 1U;
+-    g0345d_gic_value("FAULT DONE", g104_fault.valid ? 104U : ~0ULL, 39);
++    g0345d_gic_value("FAULT DONE", g104_fault.valid ? 105U : ~0ULL, 39);
+ }
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -83,7 +83,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V104 PROGRESS", 104, 0);
++    g104_progress_cell("V105 PROGRESS", 105, 0);
+     g104_progress_cell("SEQ", g103.seq, 1);
+     g104_progress_cell("USER PC", g103.user_pc, 2);
+     g104_progress_cell("USER LR", g103.user_lr, 3);

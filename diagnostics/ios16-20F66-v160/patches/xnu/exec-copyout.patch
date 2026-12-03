@@ -1,0 +1,157 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1721,8 +1721,11 @@
+ 	 * platform binary flag if boot-args dictated it (AMFI will mark anything
+ 	 * that doesn't go through the upcall path as a platform binary if its
+ 	 * enforcement is disabled).
+ 	 */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x90U, (uint64_t)load_result.platform_binary);
++	}
+ 	if (load_result.platform_binary) {
+ 		if (cs_debug) {
+ 			printf("setting platform binary on task: pid = %d\n", proc_getpid(p));
+ 		}
+@@ -1739,8 +1742,11 @@
+ 
+ 		task_set_platform_binary(task, FALSE);
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x91U, 0);
++	}
+ 	/*
+ 	 * Set starting EXC_GUARD and control port behavior for task now that
+ 	 * platform is set. Use the name directly from imgp since we haven't
+ 	 * set_proc_name() yet. Also make control port for the task and main thread
+@@ -1753,10 +1759,16 @@
+ 	    (unsigned)imgp->ip_ndp->ni_cnd.cn_namelen,
+ 	    proc_is_simulated(p),
+ 	    load_result.ip_platform,
+ 	    load_result.lr_sdk);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x92U, 0);
++	}
+ 
+ 	error = exec_add_apple_strings(imgp, &load_result); /* copies out main thread port */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x93U, (uint64_t)(int64_t)error);
++	}
+ 
+ 	if (error) {
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+ 		    proc_getpid(p), OS_REASON_EXEC, EXEC_EXIT_REASON_APPLE_STRING_INIT, 0, 0);
+@@ -1769,9 +1781,15 @@
+ 		goto badtoolate;
+ 	}
+ 
+ 	/* Switch to target task's map to copy out strings */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x94U, 0);
++	}
+ 	old_map = vm_map_switch(get_task_map(task));
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x95U, 0);
++	}
+ 
+ 	if (load_result.unixproc) {
+ 		user_addr_t     ap;
+ 
+@@ -1779,9 +1797,15 @@
+ 		 * Copy the strings area out into the new process address
+ 		 * space.
+ 		 */
+ 		ap = p->user_stack;
++		if (p->p_pid == 1) {
++			g0345d_userland_stage(0x96U, 0);
++		}
+ 		error = exec_copyout_strings(imgp, &ap);
++		if (p->p_pid == 1) {
++			g0345d_userland_stage(0x97U, (uint64_t)(int64_t)error);
++		}
+ 		if (error) {
+ 			vm_map_switch(old_map);
+ 
+ 			KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+@@ -1797,15 +1821,24 @@
+ 		/* Set the stack */
+ 		thread_setuserstack(thread, ap);
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x98U, (uint64_t)load_result.unixproc);
++	}
+ 	if (load_result.dynlinker || load_result.is_rosetta) {
+ 		user_addr_t        ap;
+ 		int                     new_ptr_size = (imgp->ip_flags & IMGPF_IS_64BIT_ADDR) ? 8 : 4;
+ 
+ 		/* Adjust the stack */
+ 		ap = thread_adjuserstack(thread, -new_ptr_size);
++		if (p->p_pid == 1) {
++			g0345d_userland_stage(0x99U, (uint64_t)load_result.dynlinker);
++		}
+ 		error = copyoutptr(load_result.mach_header, ap, new_ptr_size);
++		if (p->p_pid == 1) {
++			g0345d_userland_stage(0x9aU, (uint64_t)(int64_t)error);
++		}
+ 
+ 		if (error) {
+ 			vm_map_switch(old_map);
+ 
+@@ -1820,8 +1853,11 @@
+ 			goto badtoolate;
+ 		}
+ 		error = task_set_dyld_info(task, load_result.all_image_info_addr,
+ 		    load_result.all_image_info_size);
++		if (p->p_pid == 1) {
++			g0345d_userland_stage(0x9bU, (uint64_t)(int64_t)error);
++		}
+ 		if (error) {
+ 			vm_map_switch(old_map);
+ 
+ 			KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+@@ -1942,11 +1978,20 @@
+ 
+ #endif
+ 
+ 	/* Avoid immediate VM faults back into kernel */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x9cU, 0);
++	}
+ 	exec_prefault_data(p, imgp, &load_result);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x9dU, 0);
++	}
+ 
+ 	vm_map_switch(old_map);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x9eU, 0);
++	}
+ 
+ 	/*
+ 	 * Reset signal state.
+ 	 */
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V58", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V59", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V58 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V59 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

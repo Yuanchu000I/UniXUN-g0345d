@@ -1,9 +1,26 @@
 # G0345D port status
 
-Updated 2026-11-30. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
-20F66 / Darwin 22.5.0. Current diagnostics use native-only XNU 8796.121.2,
-46 patches, skipped prelink and no 20F66 donor kexts. No complete iOS system
-boot or qualified userland has been demonstrated.
+Updated 2026-12-03. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+20F66 / Darwin 22.5.0. Current V160 diagnostics use native-only XNU
+8796.121.2, 151 ordered patches, skipped prelink and no 20F66 donor kexts.
+The earlier 46-patch source export is preserved separately. No complete iOS
+system boot or qualified userland has been demonstrated.
+
+## V160 XNU checkpoint: 2026-12-03
+
+The supplemental photograph shows XNU/BSD execution, timer INTID27 handler
+entry and return, 35 sampled timer entries/completions, and all 16 sticky
+thread-call daemon checkpoints. The selected thread reached a pre-block
+checkpoint; maintenance-tail checkpoints 0..5 were not observed. The reused
+WAIT494 display is not a fault PC. Root mount, userspace, a 30-second timeout,
+the exact hang/fault PC and the later Android recovery cause remain unknown.
+See the [sanitized V160 result and patch export](../diagnostics/ios16-20F66-v160/README.md).
+
+The published source snapshot excludes the photo and build artifacts. Host
+build/static checks and device observation are separate evidence. The inherited
+diagnostic record checker failed on string-valued evidence in both its V159
+baseline and V160 candidate; no pass is claimed. Root board/profile patch
+series remain empty, and no clean standard release is claimed.
 
 ## Companion firmware checkpoint: stage30
 
@@ -29,7 +46,7 @@ but no screen photo was received and `ro.boot.bootreason` was `unknown`. The
 the evidence boundary. XNU entry, watchdog triggering, and iOS userspace
 remain unverified.
 
-## Current Stage 5 checkpoint
+## Earlier Stage 5 and USB checkpoints
 
 The separate USB-function diagnostic V115 starts but its first EP0 OUT
 `SetEpConfig` command remains active, with `DALEPENA=0`. USB2 PHY bit 8 was
@@ -38,10 +55,10 @@ was sent. This does not explain the DWC3 command stall and does not advance
 XNU Stage 5. See the [V115 EP0 summary](bringup/usb-ep0-v115-20261129.md).
 
 The official seven-stage process remains in Stage 5 (kernel entry through
-platform expert), after early PE return and within WFE/clock initialization.
-Earlier evidence supports firmware, menu, payload and DarwinBoot handoff.
-Stage 5 is incomplete; Stage 6 storage/root and Stage 7 userland are unreached.
-Local v9/v10 iteration numbers are not official stage numbers.
+platform expert). The current V160 result extends observed execution beyond
+the earlier WFE checkpoint into timer/daemon activity, but Stage 5 remains
+incomplete; Stage 6 storage/root and Stage 7 userland are unreached.
+Local V-number iteration labels are not official stage numbers.
 
 The latest v9 white entry band and red classifier slot support real timebase=0,
 quotient=0 and index=0xffffffff at audited pixel stores before the original

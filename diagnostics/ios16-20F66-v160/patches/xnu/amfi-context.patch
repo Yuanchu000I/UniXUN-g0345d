@@ -1,0 +1,63 @@
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -4310,9 +4310,13 @@
+ static errno_t
+ accelerate_entitlement_queries(
+ 	struct cs_blob *cs_blob)
+ {
++	const boolean_t g0345d_trace = (proc_getpid(current_proc()) == 1);
+ 	kern_return_t ret = KERN_NOT_SUPPORTED;
++	if (g0345d_trace) {
++		g0345d_userland_stage(0x7eU, 1);
++	}
+ 
+ #if CODE_SIGNING_MONITOR
+ 	CEQueryContext_t ce_ctx = NULL;
+ 	const char *signing_id = NULL;
+@@ -4351,11 +4355,22 @@
+ 	 * context on its own.
+ 	 */
+ 	assert(ret == KERN_NOT_SUPPORTED);
+ 
++	if (g0345d_trace) {
++		g0345d_userland_stage(0x7fU, (uint64_t)(amfi != NULL));
++		if (amfi != NULL) {
++			g0345d_userland_stage(0x80U,
++			    (uint64_t)(amfi->OSEntitlements.adjustContextWithoutMonitor != NULL) |
++			    ((uint64_t)(cs_blob->csb_entitlements != NULL) << 1));
++		}
++	}
+ 	ret = amfi->OSEntitlements.adjustContextWithoutMonitor(
+ 		cs_blob->csb_entitlements,
+ 		cs_blob);
++	if (g0345d_trace) {
++		g0345d_userland_stage(0x81U, (uint64_t)(int64_t)ret);
++	}
+ 
+ 	if (ret != KERN_SUCCESS) {
+ 		printf("unable to adjust OSEntitlements context without monitor: %d\n", ret);
+ 		return EPERM;
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V55", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V56", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V55 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V56 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

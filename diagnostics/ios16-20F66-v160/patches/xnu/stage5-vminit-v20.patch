@@ -1,0 +1,30 @@
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -123,23 +123,10 @@
+ 	// Find the redistributor for this processor
+ 	vm_offset_t gicr_pe_base = find_gicr_pe_base();
+ 
+-	// Mark this PE to be awake
+-	uint32_t gicr_waker = gicr_read32(GICR_WAKER);
+-	if (gicr_waker & GICR_WAKER_CHILDRENASLEEP) {
+-		gicr_waker &= ~GICR_WAKER_PROCESSORSLEEP;
+-
+-		gicr_write32(GICR_WAKER, gicr_waker);
+-
+-		uint64_t gicr_wake_deadline;
+-		nanoseconds_to_deadline(os_atomic_load(&gicr_wake_timeout_ns, relaxed), &gicr_wake_deadline);
+-		while (gicr_read32(GICR_WAKER) & GICR_WAKER_CHILDRENASLEEP) {
+-			// Spin
+-			if (gicr_wake_timeout_ns > 0 && mach_absolute_time() > gicr_wake_deadline) {
+-				panic("%s: core %u timed out waiting for redistributor to wake up",
+-				    __func__, ml_get_cpu_number_local());
+-			}
+-		}
+-	}
++	// MSM8996 firmware does not complete the GICR WAKER sleep handshake.
++	// v19 proved that keeping the wake write/spin loop without a deadline still
++	// spins forever, so skip the whole handshake (same direction as the Linux
++	// qcom,msm8996-gic-v3 quirk and the old M68 ArmCpu path).
+ 
+ 	// Configure timers and legacy FIQ to be group 0
+ 	gicr_write32(GICR_IGROUPR0, 0x81FFFFFF);

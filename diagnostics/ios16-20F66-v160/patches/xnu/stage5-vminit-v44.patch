@@ -1,0 +1,103 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V43", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V44", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V43 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V44 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -1815,3 +1815,28 @@
+ {
+  g0345d_gic_value("ROOT STATE", state, 37);
+ }
++
++/* V44: BSD init task is the sole writer after late callback diagnostics.
++ * Cells 18/19 are otherwise unused by fixed event producers. */
++void g0345d_load_stage(unsigned int, uint64_t, uint64_t);
++__attribute__((noinline)) void
++g0345d_load_stage(unsigned int stage, uint64_t first, uint64_t second)
++{
++	char line[34];
++	const char *label;
++	unsigned int cell;
++	if (stage == 1U) {
++		g0345d_gic_value("LOAD STAGE", first, 18);
++	} else if (stage == 2U) {
++		g0345d_gic_value("LOAD ALLOC", first, 18);
++		g0345d_gic_value("LOAD MAP", second, 19);
++	} else if (stage == 0xfffffffeU || stage == 0xfffffffdU) {
++		g0345d_gic_value("LOAD TRY", (uint64_t)stage, 18);
++	} else if (stage == 3U || stage == 5U) {
++		/* High 32 bits are candidate ID; low 32 bits are errno. */
++		first = (first << 32) | (second & 0xffffffffULL);
++		g0345d_gic_value("LOAD RC", first, 19);
++	} else if (stage == 4U) {
++		g0345d_gic_value("LOAD TRY", first, 18);
++	}
++}
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -6888,16 +6888,20 @@
+  * 3		2		NA		/usr/appleinternal/sbin/launchd.development
+  * 4		3		1		/sbin/launchd
+  */
++extern void g0345d_load_stage(unsigned int, uint64_t, uint64_t);
++
+ void
+ load_init_program(proc_t p)
+ {
++	g0345d_load_stage(1U, 0, 0);
+ 	uint32_t i;
+ 	int error;
+ 	vm_map_t map = current_map();
+ 	mach_vm_offset_t scratch_addr = 0;
+ 	mach_vm_size_t map_page_size = vm_map_page_size(map);
+ 
+-	(void) mach_vm_allocate_kernel(map, &scratch_addr, map_page_size, VM_FLAGS_ANYWHERE, VM_KERN_MEMORY_NONE);
++	int allocation_result = mach_vm_allocate_kernel(map, &scratch_addr, map_page_size, VM_FLAGS_ANYWHERE, VM_KERN_MEMORY_NONE);
++	g0345d_load_stage(2U, (uint64_t)(uint32_t)allocation_result, (uint64_t)scratch_addr);
+ #if CONFIG_MEMORYSTATUS
+ 	(void) memorystatus_init_at_boot_snapshot();
+ #endif /* CONFIG_MEMORYSTATUS */
+@@ -6912,7 +6916,9 @@
+ 
+ 		if (is_release_suffix) {
+ 			printf("load_init_program: attempting to load /sbin/launchd\n");
++			g0345d_load_stage(0xfffffffeU, 0, 0);
+ 			error = load_init_program_at_path(p, (user_addr_t)scratch_addr, "/sbin/launchd");
++			g0345d_load_stage(3U, 0xfffffffeULL, (uint64_t)(uint32_t)error);
+ 			if (!error) {
+ 				return;
+ 			}
+@@ -6923,7 +6929,9 @@
+ 			strlcat(launchd_path, launchd_suffix, sizeof(launchd_path));
+ 
+ 			printf("load_init_program: attempting to load %s\n", launchd_path);
++			g0345d_load_stage(0xfffffffdU, 0, 0);
+ 			error = load_init_program_at_path(p, (user_addr_t)scratch_addr, launchd_path);
++			g0345d_load_stage(3U, 0xfffffffdULL, (uint64_t)(uint32_t)error);
+ 			if (!error) {
+ 				return;
+ 			} else if (error != ENOENT) {
+@@ -6936,7 +6944,9 @@
+ 	error = ENOENT;
+ 	for (i = 0; i < sizeof(init_programs) / sizeof(init_programs[0]); i++) {
+ 		printf("load_init_program: attempting to load %s\n", init_programs[i]);
++		g0345d_load_stage(4U, (uint64_t)i, 0);
+ 		error = load_init_program_at_path(p, (user_addr_t)scratch_addr, init_programs[i]);
++		g0345d_load_stage(5U, (uint64_t)i, (uint64_t)(uint32_t)error);
+ 		if (!error) {
+ 			return;
+ 		} else if (error != ENOENT) {

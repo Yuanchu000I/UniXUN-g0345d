@@ -1,0 +1,25 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2206,6 +2206,22 @@
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
++	/* Diagnostic vm_ttbr1_return: write a bounded band via the bootstrap TTBR0 map. */
++	__asm__ volatile(
++	    "movz x9, #13824\n"
++	    "movk x9, #33622, lsl #16\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #32\n"
++	    "mov w12, #144\n"
++	    "mov w13, #255\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 
+ #if XNU_MONITOR
+ 	ml_enable_monitor();

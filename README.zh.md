@@ -3,11 +3,22 @@
 [English](README.md) | [结构化移植记录](porting.toml) | [当前状态](docs/status.md)
 
 目标硬件为 GREE G0345D（G3、MSM8996），目标系统为 iPhone iOS 16.5，build
-20F66 / Darwin 22.5.0。当前诊断源码使用 XNU 8796.121.2 和精确的 46 个有序补丁，
+20F66 / Darwin 22.5.0。当前 V160 诊断源码使用 XNU 8796.121.2 和精确的 151 个有序补丁，
 仍为 native-only / skip-prelink，无 20F66 donor kext。这是实验性源码预发布，
 不是可安装的 iOS 发行版，也没有完成完整 iOS 启动。
 
-## 最新 USB 诊断：2026-11-30
+## 最新 XNU 诊断：2026-12-03
+
+V160 补充设备照片确认已执行到 XNU/BSD。timer INTID27 的处理函数进入并完成了
+采样到的 35 轮；16 个 sticky thread-call daemon 检查点均曾到达。线程已到达
+block 前检查点，但没有观察到 maintenance-tail 检查点。这不证明 root 已挂载、
+用户态已启动、已等待 30 秒、故障 PC 的具体位置，或之后恢复 Android 的原因。
+详见 [V160 源码和证据摘要](diagnostics/ios16-20F66-v160/README.md)。
+
+设备结果与 V160 的主机编译、静态审计分别记录。151 补丁仅作为诊断快照导出；
+根 board/profile patch series 仍为空，也不宣称标准干净发布已完成。
+
+## USB 功能诊断：2026-11-30
 
 最新 G0345D USB 功能诊断 V115 可以启动，但首个 EP0 OUT
 `SetEpConfig` 命令持续处于 active（`CMDACT=1`、`DALEPENA=0`）。`Start` 后
