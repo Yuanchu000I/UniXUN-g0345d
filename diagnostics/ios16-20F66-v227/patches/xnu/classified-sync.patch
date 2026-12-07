@@ -1,0 +1,67 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V72", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V73", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V72 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V73 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -306,24 +306,24 @@
+ 	if (ESR_EC(esr) == ESR_EC_SVC_64 &&
+ 	    os_atomic_cmpxchg(&g0345d_post_svc_seen, 0U, 1U, relaxed)) {
+ 		g0345d_gic_value("SVC PC", get_saved_state_pc(state), 33);
+ 		g0345d_gic_value("SVC NR", (uint64_t)(uint32_t)get_saved_state_svc_number(state), 36);
+ 	}
+-	for (unsigned int slot = 0; slot < 2U; slot++) {
+-		if (!os_atomic_cmpxchg(&g0345d_post_sync_seen[slot], 0U, 1U, relaxed)) {
+-			continue;
+-		}
++
++	/* V73: each exception class gets its own one-shot, independent of fetch count. */
++	unsigned int slot = ESR_EC(esr) == ESR_EC_IABORT_EL0 ? 0U : 1U;
++	if (os_atomic_cmpxchg(&g0345d_post_sync_seen[slot], 0U, 1U, relaxed)) {
+ 		if (slot == 0) {
+-			g0345d_gic_value("NEXT1 PC", get_saved_state_pc(state), 14);
+-			g0345d_gic_value("NEXT1 ESR", esr, 15);
+-			g0345d_gic_value("NEXT1 FAR", far, 26);
+-			g0345d_gic_value("NEXT1 SP", get_saved_state_sp(state), 34);
++			g0345d_gic_value("FETCH PC", get_saved_state_pc(state), 14);
++			g0345d_gic_value("FETCH ESR", esr, 15);
++			g0345d_gic_value("FETCH FAR", far, 26);
++			g0345d_gic_value("FETCH SP", get_saved_state_sp(state), 34);
+ 		} else {
+-			g0345d_gic_value("NEXT2 PC", get_saved_state_pc(state), 27);
+-			g0345d_gic_value("NEXT2 ESR", esr, 28);
+-			g0345d_gic_value("NEXT2 FAR", far, 29);
+-			g0345d_gic_value("NEXT2 SP", get_saved_state_sp(state), 35);
++			g0345d_gic_value("OTHER PC", get_saved_state_pc(state), 27);
++			g0345d_gic_value("OTHER ESR", esr, 28);
++			g0345d_gic_value("OTHER FAR", far, 29);
++			g0345d_gic_value("OTHER SP", get_saved_state_sp(state), 35);
+ 		}
+ 		return;
+ 	}
+ }
+ 

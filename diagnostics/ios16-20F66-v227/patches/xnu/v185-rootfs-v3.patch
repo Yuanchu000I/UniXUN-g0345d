@@ -1,0 +1,733 @@
+--- a/bsd/miscfs/mockfs/mockfs.h
++++ b/bsd/miscfs/mockfs/mockfs.h
+@@ -64,6 +64,7 @@
+ 	uint32_t        mockfs_node_count;
+ 	uint64_t        mockfs_image_bytes;
+ 	uint64_t        mockfs_memdev_size;     /* Size of the backing store (valid if memory backed) */
++	uint64_t        mockfs_volatile_bytes;
+ };
+ 
+ typedef struct mockfs_mount * mockfs_mount_t;
+--- a/bsd/miscfs/mockfs/mockfs_fsnode.h
++++ b/bsd/miscfs/mockfs/mockfs_fsnode.h
+@@ -32,6 +32,7 @@
+ #if MOCKFS
+ 
+ #include <sys/kernel_types.h>
++#include <miscfs/mockfs/mockfs_rootv2.h>
+ 
+ /*
+  * Types for the filesystem nodes; for the moment, these will effectively serve as unique
+@@ -49,7 +50,9 @@
+ 	MOCKFS_FILE,
+ 	MOCKFS_TEST_FILE,
+ 	MOCKFS_DIRECTORY,
+-	MOCKFS_REGULAR
++	MOCKFS_REGULAR,
++	MOCKFS_SYMLINK,
++	MOCKFS_SOCKET
+ };
+ 
+ /*
+@@ -66,6 +69,15 @@
+ 	uint32_t               mode;
+ 	uint16_t               name_length;
+ 	uint8_t                indexed;
++	uint8_t                writable;
++	uint8_t                volatile_node;
++	uint8_t                unlinked;
++	uid_t                  uid;
++	gid_t                  gid;
++	uint16_t               symlink_target_length;
++	char                   symlink_target[N4K_V2_NAME];
++	void                  *volatile_data;
++	uint64_t               volatile_capacity;
+ 	char                   name[88];
+ 	struct mockfs_fsnode * child_head;
+ 	struct mockfs_fsnode * next_sibling;
+--- a/bsd/miscfs/mockfs/mockfs_rootv2.h
++++ b/bsd/miscfs/mockfs/mockfs_rootv2.h
+@@ -18,6 +18,8 @@
+ #define N4K_V2_MAX_IMAGE 0x100000000ULL
+ #define N4K_V2_DIR 1U
+ #define N4K_V2_FILE 2U
++#define N4K_V3_SYMLINK 3U
++#define N4K_V3_VERSION 3U
+ #define N4K_V2_CPG_INFO_VERSION 1U
+ #define N4K_V2_CPG_INFO_COMPRESSED 1U
+ #define N4K_V2_CPG_INFO_BOOT_BACKING 2U
+@@ -72,7 +74,7 @@
+ 	uint32_t count;
+ 	uint64_t table_bytes, end, payload;
+ 	if (!data || !metadata_bytes || available < N4K_V2_HEADER ||
+-	    !n4k_v2_equal(data, magic, 8) || n4k_v2_u32(data + 8) != 2 ||
++	    !n4k_v2_equal(data, magic, 8) || (n4k_v2_u32(data + 8) != 2 && n4k_v2_u32(data + 8) != N4K_V3_VERSION) ||
+ 	    n4k_v2_u32(data + 16) != N4K_V2_HEADER ||
+ 	    n4k_v2_u32(data + 20) != N4K_V2_ENTRY ||
+ 	    n4k_v2_u64(data + 32) != N4K_V2_TABLE || n4k_v2_u64(data + 56)) return 1;
+@@ -94,10 +96,11 @@
+  */
+ static inline int n4k_v2_validate(const uint8_t *data, uint64_t available,
+     uint64_t device_bytes) {
+-	uint32_t bytes, count, i, j, k;
++	uint32_t bytes, count, i, j, k, version;
+ 	uint64_t cursor;
+ 	if (n4k_v2_metadata(data, available, device_bytes, &bytes) || available < bytes) return 1;
+ 	count = n4k_v2_u32(data + 12);
++	version = n4k_v2_u32(data + 8);
+ 	cursor = bytes;
+ 	for (i = N4K_V2_HEADER; i < N4K_V2_TABLE; ++i) if (data[i]) return 5;
+ 	for (i = N4K_V2_TABLE + count * N4K_V2_ENTRY; i < bytes; ++i) if (data[i]) return 5;
+@@ -107,7 +110,7 @@
+ 		uint32_t length = n4k_v2_u16(e + 6), mode = n4k_v2_u32(e + 32);
+ 		uint64_t offset = n4k_v2_u64(e + 8), size = n4k_v2_u64(e + 16);
+ 		uint64_t allocated = n4k_v2_u64(e + 24);
+-		if (length >= N4K_V2_NAME || n4k_v2_u32(e + 36)) return 2;
++		if (length >= N4K_V2_NAME) return 2;
+ 		if (!i) {
+ 			if (parent || kind != N4K_V2_DIR || length) return 3;
+ 		} else {
+@@ -126,13 +129,25 @@
+ 				    n4k_v2_equal(e + 40, other + 40, length)) return 3;
+ 			}
+ 		}
+-		for (k = length; k < N4K_V2_NAME; ++k) if (e[40+k]) return 2;
+ 		if (kind == N4K_V2_DIR) {
+-			if (offset || size || allocated || mode != 0555) return 4;
++			if (n4k_v2_u32(e + 36) || offset || size || allocated ||
++			    (mode != 0555 && !(version == N4K_V3_VERSION &&
++			    (mode == 0755 || mode == 0775)))) return 4;
++			for (k = length; k < N4K_V2_NAME; ++k) if (e[40+k]) return 2;
+ 		} else if (kind == N4K_V2_FILE) {
+-			if ((mode != 0444 && mode != 0555) || size > device_bytes || offset != cursor ||
++			if (n4k_v2_u32(e + 36) || (mode != 0444 && mode != 0555) ||
++			    size > device_bytes || offset != cursor ||
+ 			    allocated != ((size + 4095) & ~4095ULL) || allocated > device_bytes - cursor) return 4;
++			for (k = length; k < N4K_V2_NAME; ++k) if (e[40+k]) return 2;
+ 			cursor += allocated;
++		} else if (kind == N4K_V3_SYMLINK && version == N4K_V3_VERSION) {
++			uint32_t target_length = n4k_v2_u32(e + 36);
++			if (offset || size || allocated || mode != 0777 || !target_length ||
++			    target_length > N4K_V2_NAME - length) return 4;
++			for (k = 0; k < target_length; ++k)
++				if (!e[40 + length + k] || e[40 + length + k] < 0x20 ||
++				    e[40 + length + k] > 0x7e) return 2;
++			for (k = length + target_length; k < N4K_V2_NAME; ++k) if (e[40+k]) return 2;
+ 		} else return 3;
+ 	}
+ 	return cursor == device_bytes ? 0 : 4;
+--- a/bsd/miscfs/mockfs/mockfs_fsnode.c
++++ b/bsd/miscfs/mockfs/mockfs_fsnode.c
+@@ -72,6 +72,8 @@
+ 	switch (type) {
+ 	case MOCKFS_DIRECTORY:
+ 	case MOCKFS_REGULAR:
++	case MOCKFS_SYMLINK:
++	case MOCKFS_SOCKET:
+ 	case MOCKFS_ROOT:
+ 		break;
+ 	case MOCKFS_DEV:
+@@ -129,6 +131,13 @@
+ 	if (fsnp->vp) {
+ 		panic("mockfs_fsnode_destroy called on node with live vnode; fsnp = %p (in case gdb is screwing with you)", fsnp);
+ 	}
++	if (fsnp->volatile_data) {
++		mockfs_mount_t mnt = (mockfs_mount_t)fsnp->mnt->mnt_data;
++		if (mnt && mnt->mockfs_volatile_bytes >= fsnp->volatile_capacity)
++			mnt->mockfs_volatile_bytes -= fsnp->volatile_capacity;
++		kfree_data(fsnp->volatile_data, fsnp->volatile_capacity);
++		fsnp->volatile_data = NULL;
++	}
+ 
+ 	/*
+ 	 * If this node has children, we need to destroy them.
+@@ -223,6 +232,7 @@
+ 		child->next_sibling = parent->child_head;
+ 		parent->child_head = child;
+ 		child->parent = parent;
++		child->writable = child->writable || parent->writable;
+ 		return 0;
+ 	}
+ 	if (child->indexed) return EINVAL;
+@@ -356,19 +366,29 @@
+ 	for (i = 0; i < count; ++i) {
+ 		const uint8_t *entry = n4k_v2_entry(data, i);
+ 		uint16_t kind = n4k_v2_u16(entry + 4);
++		uint16_t name_length = n4k_v2_u16(entry + 6);
+ 		mockfs_fsnode_t node = root;
+ 		if (i) {
+-			error = mockfs_fsnode_create(mp, kind == N4K_V2_FILE ? MOCKFS_REGULAR : MOCKFS_DIRECTORY, &node);
++			uint8_t type = kind == N4K_V2_FILE ? MOCKFS_REGULAR :
++			    (kind == N4K_V3_SYMLINK ? MOCKFS_SYMLINK : MOCKFS_DIRECTORY);
++			error = mockfs_fsnode_create(mp, type, &node);
+ 			if (error) return error;
+ 		}
+ 		node->indexed = 1;
+ 		node->fileid = i + 1;
+ 		node->mode = n4k_v2_u32(entry + 32);
+-		node->name_length = n4k_v2_u16(entry + 6);
+-		memcpy(node->name, entry + 40, N4K_V2_NAME);
++		node->name_length = name_length;
++		memcpy(node->name, entry + 40, name_length);
+ 		node->backing_offset = n4k_v2_u64(entry + 8);
+ 		node->size = n4k_v2_u64(entry + 16);
+ 		node->allocated_size = n4k_v2_u64(entry + 24);
++		node->writable = (kind == N4K_V2_DIR) && ((node->mode & 0222) != 0);
++		if (kind == N4K_V3_SYMLINK) {
++			node->symlink_target_length = (uint16_t)n4k_v2_u32(entry + 36);
++			node->size = node->symlink_target_length;
++			memcpy(node->symlink_target, entry + 40 + name_length,
++			    node->symlink_target_length);
++		}
+ 		nodes[i] = node;
+ 		if (i) {
+ 			error = mockfs_fsnode_adopt(nodes[n4k_v2_u32(entry)], node);
+@@ -403,6 +423,7 @@
+ 		return 0;
+ 	}
+ 	for (child = parent->child_head; child; child = child->next_sibling) {
++		if (child->unlinked) continue;
+ 		if (child->name_length == length && !memcmp(child->name, name, length)) {
+ 			*result = child;
+ 			return 0;
+@@ -440,7 +461,10 @@
+ 		 * We need to create the vnode; this will be unpleasant.
+ 		 */
+ 		vnfs_param.vnfs_mp = fsnp->mnt;
+-		vnfs_param.vnfs_vtype = ((fsnp->type == MOCKFS_FILE) || (fsnp->type == MOCKFS_TEST_FILE) || (fsnp->type == MOCKFS_REGULAR)) ? VREG : VDIR;
++		vnfs_param.vnfs_vtype = (fsnp->type == MOCKFS_SYMLINK) ? VLNK :
++		    ((fsnp->type == MOCKFS_SOCKET) ? VSOCK :
++		    (((fsnp->type == MOCKFS_FILE) || (fsnp->type == MOCKFS_TEST_FILE) ||
++		    (fsnp->type == MOCKFS_REGULAR)) ? VREG : VDIR));
+ 		vnfs_param.vnfs_str = "mockfs";
+ 		vnfs_param.vnfs_dvp = (fsnp->type == MOCKFS_ROOT) ? NULL : fsnp->parent->vp;
+ 		vnfs_param.vnfs_fsnode = fsnp;
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -122,7 +122,9 @@
+ 	if (header_buf) { buf_brelse(header_buf); header_buf = NULL; }
+ 	if (rvalue) goto done;
+ 
+-	if (!memcmp(raw_header, "N4KROOT", 8) && n4k_v2_u32(raw_header + 8) == 2) {
++	if (!memcmp(raw_header, "N4KROOT", 8) &&
++	    (n4k_v2_u32(raw_header + 8) == 2 ||
++	    n4k_v2_u32(raw_header + 8) == N4K_V3_VERSION)) {
+ 		uint32_t metadata_bytes;
+ 		/* Bound resident storage; validate the filesystem against logical bytes. */
+ 		if ((compressed_input && cpg_info.reserved) ||
+@@ -136,6 +138,9 @@
+ 		    (const uint8_t *)buf_dataptr(header_buf), metadata_bytes, bytes);
+ 		if (header_buf) { buf_brelse(header_buf); header_buf = NULL; }
+ 		if (rvalue) goto done;
++		if (n4k_v2_u32(raw_header + 8) == N4K_V3_VERSION) {
++			mp->mnt_flag &= ~MNT_RDONLY;
++		}
+ 		vfs_getnewfsid(mp);
+ 		mnt->mockfs_root = root_fsnode;
+ 		return 0;
+@@ -271,12 +276,16 @@
+ 	VFSATTR_RETURN(attributes, f_iosize, 4096);
+ 	VFSATTR_RETURN(attributes, f_blocks, blocks);
+ 	VFSATTR_RETURN(attributes, f_bused, blocks);
+-	VFSATTR_RETURN(attributes, f_bfree, 0);
+-	VFSATTR_RETURN(attributes, f_bavail, 0);
++	mockfs_mount_t vmnt = (mockfs_mount_t)mp->mnt_data;
++	uint64_t vfree = ((mp->mnt_flag & MNT_RDONLY) == 0 && 32ULL * 1024 * 1024 > vmnt->mockfs_volatile_bytes)
++	    ? (32ULL * 1024 * 1024 - vmnt->mockfs_volatile_bytes) / 4096 : 0;
++	uint64_t ffree = ((mp->mnt_flag & MNT_RDONLY) == 0 && nodes < 1024) ? (1024 - nodes) : 0;
++	VFSATTR_RETURN(attributes, f_bfree, vfree);
++	VFSATTR_RETURN(attributes, f_bavail, vfree);
+ 	VFSATTR_RETURN(attributes, f_files, nodes);
+-	VFSATTR_RETURN(attributes, f_ffree, 0);
++	VFSATTR_RETURN(attributes, f_ffree, ffree);
+ 	VFSATTR_RETURN(attributes, f_objcount, nodes);
+-	VFSATTR_RETURN(attributes, f_maxobjcount, nodes);
++	VFSATTR_RETURN(attributes, f_maxobjcount, nodes + ffree);
+ 	VFSATTR_RETURN(attributes, f_fssubtype, 0);
+ 	VFSATTR_RETURN(attributes, f_fsid, mp->mnt_vfsstat.f_fsid);
+ 	return 0;
+--- a/bsd/miscfs/mockfs/mockfs_vnops.c
++++ b/bsd/miscfs/mockfs/mockfs_vnops.c
+@@ -52,10 +52,22 @@
+ int mockfs_lookup(struct vnop_lookup_args * ap);
+ static int mockfs_readonly_open(struct vnop_open_args *ap)
+ {
+-	return (ap->a_mode & FWRITE) ? EROFS : 0;
++	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
++	return ((ap->a_mode & FWRITE) && (!node || !node->writable)) ? EROFS : 0;
++}
++static int mockfs_mmap(struct vnop_mmap_args *ap)
++{
++	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
++	return node && node->volatile_node ? ENOTSUP : 0;
+ }
+ 
+ int mockfs_readdir(struct vnop_readdir_args *ap);
++static int mockfs_readlink(struct vnop_readlink_args *ap)
++{
++	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
++	if (!node || node->type != MOCKFS_SYMLINK) return EINVAL;
++	return uiomove(node->symlink_target, node->symlink_target_length, ap->a_uio);
++}
+ int mockfs_getattr(struct vnop_getattr_args * ap);
+ int mockfs_read(struct vnop_read_args * ap);
+ int mockfs_strategy(struct vnop_strategy_args * ap);
+@@ -113,8 +125,9 @@
+ 
+ 	if (fsnode->indexed) {
+ 		*vpp = NULL;
+-		if (op != LOOKUP && (cnp->cn_flags & ISLASTCN)) return EROFS;
+ 		rvalue = mockfs_fsnode_child_by_name(fsnode, cnp->cn_nameptr, cnp->cn_namelen, &target_fsnode);
++		if (rvalue == ENOENT && (op == CREATE || op == RENAME) && (cnp->cn_flags & ISLASTCN))
++			return fsnode->writable ? EJUSTRETURN : EROFS;
+ 		return rvalue ? rvalue : mockfs_fsnode_vnode(target_fsnode, vpp);
+ 	}
+ 	if ((op == LOOKUP || !(cnp->cn_flags & ISLASTCN)) && (fsnode->type == MOCKFS_ROOT)) {
+@@ -193,19 +206,19 @@
+ 	fsnode = (mockfs_fsnode_t)vp->v_data;
+ 	vap = ap->a_vap;
+ 	if (!fsnode->indexed) bzero(vap, sizeof(*vap));
+-	/* v2 is a root-owned immutable tree; report its actual ownership. */
++	/* v3 volatile files, sockets, and directories report real per-node type and ownership. */
+ 	if (fsnode->indexed) {
+-		VATTR_RETURN(vap, va_uid, 0);
+-		VATTR_RETURN(vap, va_gid, 0);
++		VATTR_RETURN(vap, va_uid, fsnode->uid);
++		VATTR_RETURN(vap, va_gid, fsnode->gid);
+ 		VATTR_RETURN(vap, va_type, vp->v_type);
+ 	}
+-	VATTR_RETURN(vap, va_nlink, 1); /* Simply assert that someone has at least one link to us */
++	VATTR_RETURN(vap, va_nlink, 1);
+ 	VATTR_RETURN(vap, va_mode, fsnode->indexed ? fsnode->mode : (VREAD | VWRITE | VEXEC));
+ 	VATTR_RETURN(vap, va_fileid, fsnode->indexed ? fsnode->fileid : fsnode->type);
+ 	VATTR_RETURN(vap, va_total_size, fsnode->size);
+-	VATTR_RETURN(vap, va_total_alloc, fsnode->indexed ? fsnode->allocated_size : fsnode->size);
++	VATTR_RETURN(vap, va_total_alloc, fsnode->volatile_node ? fsnode->volatile_capacity : (fsnode->indexed ? fsnode->allocated_size : fsnode->size));
+ 	VATTR_RETURN(vap, va_data_size, fsnode->size);
+-	VATTR_RETURN(vap, va_data_alloc, fsnode->indexed ? fsnode->allocated_size : fsnode->size);
++	VATTR_RETURN(vap, va_data_alloc, fsnode->volatile_node ? fsnode->volatile_capacity : (fsnode->indexed ? fsnode->allocated_size : fsnode->size));
+ 
+ 	return 0;
+ }
+@@ -243,7 +256,23 @@
+ 	 * We're just an ugly frontend for the devnode, so we shouldn't need to do much for reads;
+ 	 *   pass the work to cluster_read.
+ 	 */
+-	if (vp->v_type == VREG) {
++	if (vp->v_type == VREG && fsnode->volatile_node) {
++		mockfs_mount_t mnt = (mockfs_mount_t)fsnode->mnt->mnt_data;
++		off_t offset = uio_offset(ap->a_uio);
++		void *copy;
++		size_t amount;
++		if (offset < 0) return EINVAL;
++		lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++		if ((uint64_t)offset >= fsnode->size) { lck_mtx_unlock(&mnt->mockfs_mnt_mtx); return 0; }
++		amount = (size_t)(fsnode->size - (uint64_t)offset);
++		if (amount > uio_resid(ap->a_uio)) amount = uio_resid(ap->a_uio);
++		copy = amount ? kalloc_data(amount, Z_WAITOK) : NULL;
++		if (amount && !copy) { lck_mtx_unlock(&mnt->mockfs_mnt_mtx); return ENOMEM; }
++		memcpy(copy, (char *)fsnode->volatile_data + offset, amount);
++		lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++		rvalue = amount ? uiomove(copy, amount, ap->a_uio) : 0;
++		if (copy) kfree_data(copy, amount);
++	} else if (vp->v_type == VREG) {
+ 		rvalue = cluster_read(vp, ap->a_uio, fsnode->size, ap->a_ioflag);
+ 	} else {
+ 		/*
+@@ -358,6 +387,7 @@
+ 	if (mockfs_mnt->mockfs_memory_backed) {
+ 		panic("mockfs_pagein called for a memory-backed device");
+ 	}
++	if (fsnode->volatile_node) return ENOTSUP;
+ 
+ 	return cluster_pagein(ap->a_vp, ap->a_pl, ap->a_pl_offset, ap->a_f_offset, ap->a_size, fsnode->size, ap->a_flags);
+ }
+@@ -412,7 +442,7 @@
+ 		uint64_t block, contiguous;
+ 		uint32_t within;
+ 		mockfs_mount_t mnt = (mockfs_mount_t)fsnode->mnt->mnt_data;
+-		if (vp->v_type != VREG) return ENOTSUP;
++		if (vp->v_type != VREG || fsnode->volatile_node) return ENOTSUP;
+ 		if (ap->a_flags & VNODE_WRITE) return EROFS;
+ 		if (n4k_v2_block(mnt->mockfs_image_bytes, fsnode->backing_offset,
+ 		    fsnode->size, fsnode->allocated_size, foffset, ap->a_size,
+@@ -470,11 +500,15 @@
+ 	if (!extended && (ap->a_flags & VNODE_READDIR_REQSEEKOFF)) return EINVAL;
+ 	child = directory->child_head;
+ 	while (index < 2 || child) {
++		if (index >= 2 && child->unlinked) { child = child->next_sibling; continue; }
+ 		if (!index) { node = directory; name = "."; length = 1; }
+ 		else if (index == 1) {
+ 			node = directory->parent ? directory->parent : directory;
+ 			name = ".."; length = 2;
+ 		} else { node = child; name = node->name; length = node->name_length; }
++		uint8_t dtype = node->type == MOCKFS_SYMLINK ? DT_LNK :
++		    (node->type == MOCKFS_SOCKET ? DT_SOCK :
++		    (node->type == MOCKFS_REGULAR ? DT_REG : DT_DIR));
+ 		bzero(&record, sizeof(record));
+ 		if (extended) {
+ 			record_bytes = (offsetof(struct direntry, d_name) + length + 1 + 7) & ~7U;
+@@ -482,14 +516,14 @@
+ 			record.extended.d_seekoff = position + record_bytes;
+ 			record.extended.d_reclen = record_bytes;
+ 			record.extended.d_namlen = length;
+-			record.extended.d_type = node->type == MOCKFS_REGULAR ? DT_REG : DT_DIR;
++			record.extended.d_type = dtype;
+ 			memcpy(record.extended.d_name, name, length);
+ 		} else {
+ 			record_bytes = (offsetof(struct dirent, d_name) + length + 1 + 3) & ~3U;
+ 			record.legacy.d_ino = node->fileid;
+ 			record.legacy.d_reclen = record_bytes;
+ 			record.legacy.d_namlen = length;
+-			record.legacy.d_type = node->type == MOCKFS_REGULAR ? DT_REG : DT_DIR;
++			record.legacy.d_type = dtype;
+ 			memcpy(record.legacy.d_name, name, length);
+ 		}
+ 		if (start > position && start < position + record_bytes) return EINVAL;
+@@ -510,31 +544,273 @@
+ 	return 0;
+ }
+ 
++volatile uint64_t g185_vfs_ops = 0;
++
++static void
++g185_bump_vfs(uint32_t kind)
++{
++	/* bits 48..63: create/mkdir/symlink, bits 32..47: sockets, bits 16..31: writes, bits 0..15: remove/rename */
++	uint64_t inc = 0;
++	if (kind == 0) inc = 1ULL << 48;
++	else if (kind == 1) inc = 1ULL << 32;
++	else if (kind == 2) inc = 1ULL << 16;
++	else inc = 1ULL;
++	__atomic_add_fetch(&g185_vfs_ops, inc, __ATOMIC_RELAXED);
++}
++
++static int
++mockfs_setattr(struct vnop_setattr_args *ap)
++{
++	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
++	mockfs_mount_t mnt = (mockfs_mount_t)node->mnt->mnt_data;
++	uint64_t requested, capacity, old_capacity;
++	void *replacement;
++	int error = 0;
++	if (!node->writable) return EROFS;
++	if (VATTR_IS_ACTIVE(ap->a_vap, va_mode)) node->mode = ap->a_vap->va_mode & 07777U;
++	if (VATTR_IS_ACTIVE(ap->a_vap, va_uid)) node->uid = ap->a_vap->va_uid;
++	if (VATTR_IS_ACTIVE(ap->a_vap, va_gid)) node->gid = ap->a_vap->va_gid;
++	if (!VATTR_IS_ACTIVE(ap->a_vap, va_data_size)) return 0;
++	if (!node->volatile_node) return EROFS;
++	if (ap->a_vap->va_data_size < 0 || (uint64_t)ap->a_vap->va_data_size > 32ULL * 1024 * 1024) return EFBIG;
++	requested = (uint64_t)ap->a_vap->va_data_size;
++	capacity = (requested + 4095) & ~4095ULL;
++	lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++	if (capacity > node->volatile_capacity) {
++		if (capacity > 32ULL * 1024 * 1024 - mnt->mockfs_volatile_bytes) { error = ENOSPC; goto setattr_out; }
++		replacement = kalloc_data(capacity, Z_WAITOK | Z_ZERO);
++		if (!replacement) { error = ENOMEM; goto setattr_out; }
++		if (node->volatile_data && node->size) memcpy(replacement, node->volatile_data, node->size);
++		old_capacity = node->volatile_capacity;
++		if (node->volatile_data) kfree_data(node->volatile_data, old_capacity);
++		node->volatile_data = replacement;
++		node->volatile_capacity = capacity;
++		mnt->mockfs_volatile_bytes += capacity - old_capacity;
++	}
++	if (requested > node->size && node->volatile_data)
++		bzero((char *)node->volatile_data + node->size, requested - node->size);
++	if (requested < node->size && node->volatile_data)
++		bzero((char *)node->volatile_data + requested, node->size - requested);
++	node->size = requested;
++setattr_out:
++	lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++	if (!error) error = ubc_setsize(ap->a_vp, (off_t)requested);
++	return error;
++}
++
++/* Volatile writes are capped per mount and are never backed by the CPG device. */
++static int
++mockfs_write(struct vnop_write_args *ap)
++{
++	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
++	mockfs_mount_t mnt = (mockfs_mount_t)node->mnt->mnt_data;
++	off_t offset = uio_offset(ap->a_uio);
++	uint64_t end, capacity, old_capacity;
++	size_t amount = uio_resid(ap->a_uio);
++	void *replacement, *copy = NULL;
++	int error = 0;
++	boolean_t grew = FALSE;
++	off_t new_size = 0;
++	if (!node->writable || !node->volatile_node) return EROFS;
++	if (!amount) return 0;
++	if (offset < 0 || (uint64_t)offset > 32ULL * 1024 * 1024) return EFBIG;
++	if (amount > 32ULL * 1024 * 1024 - (uint64_t)offset) return EFBIG;
++	end = (uint64_t)offset + amount;
++	capacity = (end + 4095) & ~4095ULL;
++	copy = kalloc_data(amount, Z_WAITOK);
++	if (!copy) return ENOMEM;
++	/* Reserve bounded backing before consuming the caller's uio. */
++	lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++	if (capacity > node->volatile_capacity) {
++		if (capacity > 32ULL * 1024 * 1024 - mnt->mockfs_volatile_bytes) { error = ENOSPC; goto reserve_out; }
++		replacement = kalloc_data(capacity, Z_WAITOK | Z_ZERO);
++		if (!replacement) { error = ENOMEM; goto reserve_out; }
++		if (node->volatile_data && node->size) memcpy(replacement, node->volatile_data, node->size);
++		old_capacity = node->volatile_capacity;
++		if (node->volatile_data) kfree_data(node->volatile_data, old_capacity);
++		node->volatile_data = replacement;
++		node->volatile_capacity = capacity;
++		mnt->mockfs_volatile_bytes += capacity - old_capacity;
++	}
++reserve_out:
++	lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++	if (error) { kfree_data(copy, amount); return error; }
++	error = uiomove(copy, amount, ap->a_uio);
++	if (error) { kfree_data(copy, amount); return error; }
++	lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++	memcpy((char *)node->volatile_data + offset, copy, amount);
++	if (end > node->size) { node->size = end; grew = TRUE; new_size = (off_t)end; }
++	lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++	kfree_data(copy, amount);
++	if (grew) error = ubc_setsize(ap->a_vp, new_size);
++	if (!error) g185_bump_vfs(2);
++	return error;
++}
++
++static int
++mockfs_create_node(mount_t mp, vnode_t dvp, vnode_t *vpp, struct componentname *cnp,
++    struct vnode_attr *vap, uint8_t type, const char *target)
++{
++	mockfs_fsnode_t parent = (mockfs_fsnode_t)dvp->v_data, node = NULL, found = NULL;
++	mockfs_mount_t mnt = (mockfs_mount_t)mp->mnt_data;
++	uint32_t length = cnp->cn_namelen;
++	uint32_t target_length = target ? (uint32_t)strlen(target) : 0;
++	int error;
++	if (!parent || !parent->writable || !length || length >= N4K_V2_NAME) return EROFS;
++	if (!target && mockfs_fsnode_child_by_name(parent, cnp->cn_nameptr, length, &found) == 0) return EEXIST;
++	if (target && (!target_length || target_length >= N4K_V2_NAME)) return ENAMETOOLONG;
++	error = mockfs_fsnode_create(mp, type, &node);
++	if (error) return error;
++	node->indexed = 1;
++	node->volatile_node = (type == MOCKFS_REGULAR);
++	node->writable = (type != MOCKFS_SYMLINK);
++	node->mode = (type == MOCKFS_DIRECTORY) ? 0755 :
++	    ((type == MOCKFS_SYMLINK || type == MOCKFS_SOCKET) ? 0777 : 0644);
++	if (vap && VATTR_IS_ACTIVE(vap, va_mode)) node->mode = vap->va_mode & 07777U;
++	if (vap && VATTR_IS_ACTIVE(vap, va_uid)) node->uid = vap->va_uid;
++	if (vap && VATTR_IS_ACTIVE(vap, va_gid)) node->gid = vap->va_gid;
++	node->name_length = (uint16_t)length;
++	memcpy(node->name, cnp->cn_nameptr, length);
++	if (target) {
++		node->symlink_target_length = (uint16_t)target_length;
++		node->size = target_length;
++		memcpy(node->symlink_target, target, target_length);
++	}
++	lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++	if (mnt->mockfs_node_count >= 1024) error = ENOSPC;
++	else error = mockfs_fsnode_adopt(parent, node);
++	if (!error) {
++		node->fileid = ++mnt->mockfs_node_count;
++		/* v3 dynamic children are runtime-only and do not consume CPG table nodes. */
++	}
++	lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++	if (error) { mockfs_fsnode_destroy(node); return error; }
++	error = mockfs_fsnode_vnode(node, vpp);
++	if (error) {
++		/* Leave a coherent empty node for a possible retry; never free a visible tree node. */
++		return error;
++	}
++	g185_bump_vfs(type == MOCKFS_SOCKET ? 1 : 0);
++	return 0;
++}
++
++static int mockfs_create(struct vnop_create_args *ap)
++{
++	uint8_t type = (ap->a_vap && VATTR_IS_ACTIVE(ap->a_vap, va_type) &&
++	    ap->a_vap->va_type == VSOCK) ? MOCKFS_SOCKET : MOCKFS_REGULAR;
++	return mockfs_create_node(vnode_mount(ap->a_dvp), ap->a_dvp, ap->a_vpp,
++	    ap->a_cnp, ap->a_vap, type, NULL);
++}
++static int mockfs_mkdir(struct vnop_mkdir_args *ap)
++{
++	return mockfs_create_node(vnode_mount(ap->a_dvp), ap->a_dvp, ap->a_vpp,
++	    ap->a_cnp, ap->a_vap, MOCKFS_DIRECTORY, NULL);
++}
++static int mockfs_symlink(struct vnop_symlink_args *ap)
++{
++	return mockfs_create_node(vnode_mount(ap->a_dvp), ap->a_dvp, ap->a_vpp,
++	    ap->a_cnp, ap->a_vap, MOCKFS_SYMLINK, ap->a_target);
++}
++
++static int
++mockfs_remove(struct vnop_remove_args *ap)
++{
++	mockfs_fsnode_t parent = (mockfs_fsnode_t)ap->a_dvp->v_data;
++	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
++	mockfs_mount_t mnt = (mockfs_mount_t)parent->mnt->mnt_data;
++	if (!parent || !node || !parent->writable) return EROFS;
++	if (!node->writable && node->type != MOCKFS_SYMLINK) return EROFS;
++	lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++	node->unlinked = 1;
++	lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++	g185_bump_vfs(3);
++	return 0;
++}
++
++static int
++mockfs_rmdir(struct vnop_rmdir_args *ap)
++{
++	mockfs_fsnode_t parent = (mockfs_fsnode_t)ap->a_dvp->v_data;
++	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
++	mockfs_mount_t mnt = (mockfs_mount_t)parent->mnt->mnt_data;
++	mockfs_fsnode_t child;
++	if (!parent || !node || !parent->writable || !node->writable) return EROFS;
++	lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++	for (child = node->child_head; child; child = child->next_sibling) {
++		if (!child->unlinked) {
++			lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++			return ENOTEMPTY;
++		}
++	}
++	node->unlinked = 1;
++	lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++	g185_bump_vfs(3);
++	return 0;
++}
++
++static int
++mockfs_rename(struct vnop_rename_args *ap)
++{
++	mockfs_fsnode_t fparent = (mockfs_fsnode_t)ap->a_fdvp->v_data;
++	mockfs_fsnode_t fnode = (mockfs_fsnode_t)ap->a_fvp->v_data;
++	mockfs_fsnode_t tparent = (mockfs_fsnode_t)ap->a_tdvp->v_data;
++	mockfs_fsnode_t tnode = ap->a_tvp ? (mockfs_fsnode_t)ap->a_tvp->v_data : NULL;
++	mockfs_mount_t mnt = (mockfs_mount_t)fparent->mnt->mnt_data;
++	uint32_t tlen = ap->a_tcnp->cn_namelen;
++	if (!fparent || !fnode || !tparent) return EINVAL;
++	if (!fparent->writable || !tparent->writable || !fnode->writable) return EROFS;
++	if (fnode->type == MOCKFS_ROOT) return EINVAL;
++	if (!tlen || tlen >= N4K_V2_NAME) return ENAMETOOLONG;
++	lck_mtx_lock(&mnt->mockfs_mnt_mtx);
++	if (tnode && tnode != fnode) {
++		tnode->unlinked = 1;
++	}
++	if (fparent != tparent) {
++		mockfs_fsnode_t *pp = &fparent->child_head;
++		while (*pp) {
++			if (*pp == fnode) {
++				*pp = fnode->next_sibling;
++				break;
++			}
++			pp = &(*pp)->next_sibling;
++		}
++		fnode->next_sibling = tparent->child_head;
++		tparent->child_head = fnode;
++		fnode->parent = tparent;
++	}
++	fnode->name_length = (uint16_t)tlen;
++	bzero(fnode->name, sizeof(fnode->name));
++	memcpy(fnode->name, ap->a_tcnp->cn_nameptr, tlen);
++	lck_mtx_unlock(&mnt->mockfs_mnt_mtx);
++	g185_bump_vfs(3);
++	return 0;
++}
++
+ int(**mockfs_vnodeop_p)(void *);
+ const struct vnodeopv_entry_desc mockfs_vnodeop_entries[] = {
+ 	{ .opve_op = &vnop_default_desc, .opve_impl = (VOPFUNC) vn_default_error }, /* default */
+ 	{ .opve_op = &vnop_lookup_desc, .opve_impl = (VOPFUNC) mockfs_lookup }, /* lookup */
+-	{ .opve_op = &vnop_create_desc, .opve_impl = (VOPFUNC) err_create },/* create */
++	{ .opve_op = &vnop_create_desc, .opve_impl = (VOPFUNC) mockfs_create },/* create */
+ 	{ .opve_op = &vnop_open_desc, .opve_impl = (VOPFUNC) mockfs_readonly_open }, /* open */
+ 	{ .opve_op = &vnop_mknod_desc, .opve_impl = (VOPFUNC) err_mknod }, /* mknod */
+ 	{ .opve_op = &vnop_close_desc, .opve_impl = (VOPFUNC) nop_close }, /* close */
+-	{ .opve_op = &vnop_access_desc, .opve_impl = (VOPFUNC) err_access }, /* access */
++	{ .opve_op = &vnop_access_desc, .opve_impl = (VOPFUNC) nop_access }, /* access */
+ 	{ .opve_op = &vnop_getattr_desc, .opve_impl = (VOPFUNC) mockfs_getattr }, /* getattr */
+-	{ .opve_op = &vnop_setattr_desc, .opve_impl = (VOPFUNC) err_setattr }, /* setattr */
++	{ .opve_op = &vnop_setattr_desc, .opve_impl = (VOPFUNC) mockfs_setattr }, /* setattr */
+ 	{ .opve_op = &vnop_read_desc, .opve_impl = (VOPFUNC) mockfs_read }, /* read */
+-	{ .opve_op = &vnop_write_desc, .opve_impl = (VOPFUNC) err_write }, /* write */
++	{ .opve_op = &vnop_write_desc, .opve_impl = (VOPFUNC) mockfs_write }, /* write */
+ 	{ .opve_op = &vnop_ioctl_desc, .opve_impl = (VOPFUNC) err_ioctl }, /* ioctl */
+ 	{ .opve_op = &vnop_select_desc, .opve_impl = (VOPFUNC) err_select }, /* select */
+-	{ .opve_op = &vnop_mmap_desc, .opve_impl = (VOPFUNC) nop_mmap }, /* mmap */
++	{ .opve_op = &vnop_mmap_desc, .opve_impl = (VOPFUNC) mockfs_mmap }, /* mmap */
+ 	{ .opve_op = &vnop_fsync_desc, .opve_impl = (VOPFUNC) nop_fsync }, /* fsync */
+-	{ .opve_op = &vnop_remove_desc, .opve_impl = (VOPFUNC) err_remove }, /* remove */
++	{ .opve_op = &vnop_remove_desc, .opve_impl = (VOPFUNC) mockfs_remove }, /* remove */
+ 	{ .opve_op = &vnop_link_desc, .opve_impl = (VOPFUNC) err_link }, /* link */
+-	{ .opve_op = &vnop_rename_desc, .opve_impl = (VOPFUNC) err_rename }, /* rename */
+-	{ .opve_op = &vnop_mkdir_desc, .opve_impl = (VOPFUNC) err_mkdir }, /* mkdir */
+-	{ .opve_op = &vnop_rmdir_desc, .opve_impl = (VOPFUNC) err_rmdir }, /* rmdir */
+-	{ .opve_op = &vnop_symlink_desc, .opve_impl = (VOPFUNC) err_symlink }, /* symlink */
++	{ .opve_op = &vnop_rename_desc, .opve_impl = (VOPFUNC) mockfs_rename }, /* rename */
++	{ .opve_op = &vnop_mkdir_desc, .opve_impl = (VOPFUNC) mockfs_mkdir }, /* mkdir */
++	{ .opve_op = &vnop_rmdir_desc, .opve_impl = (VOPFUNC) mockfs_rmdir }, /* rmdir */
++	{ .opve_op = &vnop_symlink_desc, .opve_impl = (VOPFUNC) mockfs_symlink }, /* symlink */
+ 	{ .opve_op = &vnop_readdir_desc, .opve_impl = (VOPFUNC) mockfs_readdir }, /* readdir */
+-	{ .opve_op = &vnop_readlink_desc, .opve_impl = (VOPFUNC) err_readlink }, /* readlink */
++	{ .opve_op = &vnop_readlink_desc, .opve_impl = (VOPFUNC) mockfs_readlink }, /* readlink */
+ 	{ .opve_op = &vnop_inactive_desc, .opve_impl = (VOPFUNC) err_inactive }, /* inactive */
+ 	{ .opve_op = &vnop_reclaim_desc, .opve_impl = (VOPFUNC) mockfs_reclaim }, /* reclaim */
+ 	{ .opve_op = &vnop_strategy_desc, .opve_impl = (VOPFUNC) mockfs_strategy }, /* strategy */
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V184 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V185 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -21,7 +21,7 @@
+ void g0345d_progress_terminal(uint32_t, uint64_t, uint64_t, uint64_t);
+ 
+ #define G103_RING 32U
+-#define G103_FRAMES 2048U
++#define G103_FRAMES 4096U
+ struct g179_sysctl_state {
+     uint64_t step_cnt;
+     uint64_t mib01;
+@@ -37,6 +37,8 @@
+ extern volatile uint64_t g181_wdt_pets;
+ extern volatile uint64_t g181_fcntl_state;
+ extern volatile uint64_t g182_pmgr_state;
++extern volatile uint64_t g184_open_fail;
++extern volatile uint64_t g185_vfs_ops;
+ extern void g181_wdt_pet(void);
+ struct g103_record {
+     uint64_t seq, pair, pc, lr, esr, far, value, thread;
+@@ -99,7 +101,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V184 REASON", 184, 0);
++    g104_progress_cell("V185 ROOTV3", 185, 0);
+     g104_progress_cell("SEQ", g103.seq, 1);
+     g104_progress_cell("USER PC", g103.user_pc, 2);
+     g104_progress_cell("USER LR", g103.user_lr, 3);
+@@ -107,8 +109,8 @@
+     g104_progress_cell("PMGR ST", __atomic_load_n(&g182_pmgr_state, __ATOMIC_ACQUIRE), 5);
+     g104_progress_cell("WDT PETS", __atomic_load_n(&g181_wdt_pets, __ATOMIC_ACQUIRE), 6);
+     g104_progress_cell("FCNTL ST", __atomic_load_n(&g181_fcntl_state, __ATOMIC_ACQUIRE), 7);
+-    g104_progress_cell("SC HNDLR", __atomic_load_n(&g179_sc.handler, __ATOMIC_ACQUIRE), 8);
+-    g104_progress_cell("SC ERR", __atomic_load_n(&g179_sc.err, __ATOMIC_ACQUIRE), 9);
++    g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 8);
++    g104_progress_cell("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 9);
+     {
+         char sc_name[16];
+         for (unsigned k = 0; k < 15U; k++) {
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V184 REASON", 0);
++		g0345d_batch_cell("G0345D XNU V185 ROOTV3", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

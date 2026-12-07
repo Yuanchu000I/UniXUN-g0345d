@@ -1,0 +1,1108 @@
+{
+  "checkpoint": "V227",
+  "date": "2026-12-07",
+  "target": "GREE G0345D (MSM8996)",
+  "os": "iPhone iOS 16.5 (20F66 / Darwin 22.5.0)",
+  "xnu_base": "8796.121.2",
+  "patch_count": 216,
+  "donor_kext_count": 13,
+  "donor_kexts": [
+    "com.apple.driver.AppleARMPlatform",
+    "com.apple.driver.AppleMobileFileIntegrity",
+    "com.apple.driver.ApplePMGR",
+    "com.apple.iokit.CoreAnalyticsFamily",
+    "com.apple.iokit.IOCryptoAcceleratorFamily",
+    "com.apple.iokit.IOHIDFamily",
+    "com.apple.iokit.IOReportFamily",
+    "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+    "com.apple.iokit.IOStorageFamily",
+    "com.apple.iokit.IOSurface",
+    "com.apple.kec.corecrypto",
+    "com.apple.kext.CoreTrust",
+    "com.apple.security.AppleImage4"
+  ],
+  "device_verified_up_to": "V226",
+  "host_verified_ready": "V227",
+  "patches": [
+    {
+      "file": "patches/xnu/0001-xnu8796-msm8996-machine-layer.patch",
+      "bytes": 10658,
+      "sha256": "dfaff36ff79afa8fcd458602dc56bcbc5d8324651612cbe215249093d829b809"
+    },
+    {
+      "file": "patches/xnu/architectural-timer-entry.patch",
+      "bytes": 395,
+      "sha256": "809b0c951545d889a2a37c730189283e7e890340894bab6d937c914dbd20b8e5"
+    },
+    {
+      "file": "patches/xnu/armvirt-platform-personality.patch",
+      "bytes": 990,
+      "sha256": "00e7054c9ff2ae82b66f27bfbefd7620e9000503ea5b38b80aa90aab1e4b7225"
+    },
+    {
+      "file": "patches/xnu/cxx-flag-dependencies.patch",
+      "bytes": 4316,
+      "sha256": "a435e8797ed24a8338db53d0eaac49c163f90170c1fb7946d0c5cdee9d7d4b52"
+    },
+    {
+      "file": "patches/xnu/disabled-deferred-reclaim.patch",
+      "bytes": 261,
+      "sha256": "817a0b017aebb21f773aafe2b92a81be076abc66e29275d57220635339a407e1"
+    },
+    {
+      "file": "patches/xnu/kernel-sdk-root.patch",
+      "bytes": 1258,
+      "sha256": "2bcf10f4bf171afbc358cb64e9bc742563dd21f5eadf0e7a17936e87fa8ba43d"
+    },
+    {
+      "file": "patches/xnu/local-availability.patch",
+      "bytes": 503,
+      "sha256": "a051857d524f8836068fd2f1182ebe9e9d9ccf28b9560fb27ad634b0cb93270e"
+    },
+    {
+      "file": "patches/xnu/mockfs-intermediate-lookup.patch",
+      "bytes": 440,
+      "sha256": "51a5b76873c2a39b777bd4f1f5e78730ce72e93d548de6fbe4655f107731fa00"
+    },
+    {
+      "file": "patches/xnu/mockfs-memory-device-width.patch",
+      "bytes": 983,
+      "sha256": "506f4ba36e30a700f0d27370d07abbde6e2c689d13fbad3400a6b940569ae30a"
+    },
+    {
+      "file": "patches/xnu/mockfs-statfs.patch",
+      "bytes": 1251,
+      "sha256": "58c9a51909b12dca9cd1ac2fdb94be748b43be1c979383b9504a0304fb16a809"
+    },
+    {
+      "file": "patches/xnu/mockfs-test-file.patch",
+      "bytes": 9938,
+      "sha256": "4a1ef86e0bdca7b633f59885961be1939574f8ba9814d1d75ebbfd0a7a8bd919"
+    },
+    {
+      "file": "patches/xnu/mockfs-typed-allocation.patch",
+      "bytes": 707,
+      "sha256": "44dfe8ea590336fae48a4d5f7b8fd478a435d591a34ba77fe1d0a961c630ad57"
+    },
+    {
+      "file": "patches/xnu/native-4k-bootstrap-capacity.patch",
+      "bytes": 2300,
+      "sha256": "4ac39b497d88b28432bc7844c7137c8d2acc1992bef53f68c3512523a80b13a3"
+    },
+    {
+      "file": "patches/xnu/native-4k-signature-hash-cache.patch",
+      "bytes": 10363,
+      "sha256": "a12be973c4eb525cb4309c759d5bae970b158f2928f284615ba6d6969f445eb4"
+    },
+    {
+      "file": "patches/xnu/native-4k-user-abi.patch",
+      "bytes": 3136,
+      "sha256": "981ac483ae898426486aab475e22b2286bc1d820ad047c566182c3fbf435f6d4"
+    },
+    {
+      "file": "patches/xnu/native-dt-panic-region.patch",
+      "bytes": 1571,
+      "sha256": "b60c2a9a72ea23832f1e64348a5c5d1152cf05db6c156283dd8a93c804cd89cb"
+    },
+    {
+      "file": "patches/xnu/non-apple-cache-monitor.patch",
+      "bytes": 869,
+      "sha256": "116ee4e61fb68e4a403049e349ceb23334e2eff0bec0eb11dc3bd5f3259fabdf"
+    },
+    {
+      "file": "patches/xnu/non-apple-iommu-bootstrap.patch",
+      "bytes": 2647,
+      "sha256": "a53aaf1073976aed1561cb609763c7a4214e245a50fb534cc77b643808df9e70"
+    },
+    {
+      "file": "patches/xnu/non-apple-pmap-field.patch",
+      "bytes": 268,
+      "sha256": "82fe0a5021d59ddb766884f802f960ad67d61be63596f0bde136bf3875ff3ff8"
+    },
+    {
+      "file": "patches/xnu/null-root-media.patch",
+      "bytes": 835,
+      "sha256": "a67ce9afd5af8178e83089ace6ce5d21f5e820b69e4c70dfc2cdae1be274678a"
+    },
+    {
+      "file": "patches/xnu/source-corecrypto14-bootstrap.patch",
+      "bytes": 1408,
+      "sha256": "041f0d0627e83f5c276cfa87130cec04907cdd02682428d069af2a9af2a16ebd"
+    },
+    {
+      "file": "patches/xnu/source-pthread-bootstrap.patch",
+      "bytes": 948,
+      "sha256": "1bbf00cc2b4e8f227dddf2807818d10e07325beea8e6c2c0b12106228d31d643"
+    },
+    {
+      "file": "patches/xnu/0001-ios165-m71-ramroot-checkpoints.patch",
+      "bytes": 4518,
+      "sha256": "019f0a5c8f46ac4eada51c08d82b0ac671332da9f3ccb5556e4c015a60af30bd"
+    },
+    {
+      "file": "patches/xnu/0001-ios165-source-crypto-before-uuid.patch",
+      "bytes": 2194,
+      "sha256": "6038dbd2b2ebff37bebe80f10c0a4efd2535f9378f097094a3a59f5925630dc7"
+    },
+    {
+      "file": "patches/xnu/0001-xnu8796-atomic-object-json.patch",
+      "bytes": 2364,
+      "sha256": "9a850b6046b0ed028f0ca2773289462d08ca18b4f839030131aafb40a0c95747"
+    },
+    {
+      "file": "patches/xnu/0002-ios165-external-archive-dependencies.patch",
+      "bytes": 967,
+      "sha256": "1efee2a64ba78503db632937600bc3c5a89c5b6226e0b4aade69a68f6240c543"
+    },
+    {
+      "file": "patches/xnu/0001-xnu8796-clang24-types-and-stack-buffers.patch",
+      "bytes": 12756,
+      "sha256": "b4e00d1521e6ae3e618198bd6b9207c9061933cd006064e7d93ef5dd9e71a7fe"
+    },
+    {
+      "file": "patches/xnu/0002-ios165-m71-export-private-probe-header.patch",
+      "bytes": 193,
+      "sha256": "f6a9a106c33d228ddcdcc87b05f55a19cd8491ab8da97698371b15c9a2a1518f"
+    },
+    {
+      "file": "patches/xnu/0002-source-pthread-bootstrap-version514.patch",
+      "bytes": 285,
+      "sha256": "7f954f9a14893a35e74b9201d9cd4303b6a5f62a3345fb822375a08dddcd414e"
+    },
+    {
+      "file": "patches/xnu/0001-xnu8796-native-machine-source-selection.patch",
+      "bytes": 2782,
+      "sha256": "550eee5c41a53a3fa6dbe566cf49d515b3dd671bb22bb64b812d81db93eda1ab"
+    },
+    {
+      "file": "patches/xnu/0002-xnu8796-msm8996-enable-native-providers.patch",
+      "bytes": 679,
+      "sha256": "834a23965ec696be3128016b74fec7566c7fc47a0081bac57984f7e3df811211"
+    },
+    {
+      "file": "patches/xnu/0003-xnu8796-msm8996-disable-unavailable-kpc.patch",
+      "bytes": 1345,
+      "sha256": "ecec62c83f3e36a05e7dc345b455a1db452e351323cde4c089200c95bbfc3365"
+    },
+    {
+      "file": "patches/xnu/0002-xnu8796-guard-optional-ast-kperf.patch",
+      "bytes": 558,
+      "sha256": "31d4125a883c758255e4c6dbc4c9a0a3e01b33c86cd521dcef7fead8abb426c4"
+    },
+    {
+      "file": "patches/xnu/0003-xnu8796-guard-optional-running-timer-kperf.patch",
+      "bytes": 390,
+      "sha256": "d2b670336116e466c4096c475c931817714029ede285bbab97e4898314753bec"
+    },
+    {
+      "file": "patches/xnu/0004-xnu8796-guard-optional-task-kpc.patch",
+      "bytes": 213,
+      "sha256": "326410bef685884a117dfca16422e0c7f247a9d7a8abbc98166c363b322e602c"
+    },
+    {
+      "file": "patches/xnu/0004-xnu8796-guard-scheduler-kperf-running.patch",
+      "bytes": 505,
+      "sha256": "bb798b84dea187cb13dbe44acba8cd3bdd8f48a7f81b70a0cc8517b8ce6a07e8"
+    },
+    {
+      "file": "patches/xnu/0001-xnu8796-apple-only-start-tunables.patch",
+      "bytes": 578,
+      "sha256": "f25056308b8883850adbb2adf57fe817040a337c962e09e3059cf905bf0055c1"
+    },
+    {
+      "file": "patches/xnu/0005-xnu8796-guard-optional-pcb-kpc.patch",
+      "bytes": 499,
+      "sha256": "31d973e7f0d147310830687ac97f3d1a671c24f81cf733733a6de0ea7e22b9f6"
+    },
+    {
+      "file": "patches/xnu/0006-xnu8796-guard-optional-ktrace-kperf.patch",
+      "bytes": 1076,
+      "sha256": "3e197620844c2fe26df781f18444113df47c88c5b9687ae01105213228701941"
+    },
+    {
+      "file": "patches/xnu/0007-xnu8796-weak-cpu-probe-provider.patch",
+      "bytes": 524,
+      "sha256": "effdb68a145108035273bdbd63cb66b84b0f14e8ed398b719a6ef393283a6a16"
+    },
+    {
+      "file": "patches/xnu/attempt-28-xnu-entry-rgb888.patch",
+      "bytes": 654,
+      "sha256": "aa046760cf1032c3bff90a8707d4a9f43bf9cca3260411d29748b31bcac71b0e"
+    },
+    {
+      "file": "patches/xnu/stage5-pre-mmu-bands.patch",
+      "bytes": 3559,
+      "sha256": "33ecf429ee82a9ce0da514ec2fda40bffc630b72797df49dbd2f4affaa45ddc8"
+    },
+    {
+      "file": "patches/xnu/stage5-postmmu.patch",
+      "bytes": 2691,
+      "sha256": "431657fa5969ab89004aeae9ea9d83fcb96fd5db8c63f714807cc19596965277"
+    },
+    {
+      "file": "patches/xnu/stage5-centry-v7.patch",
+      "bytes": 11451,
+      "sha256": "eab5dcc0c209aa46ddc3949f0e00371e4f6ac5406d8aa6af87c22fd0bb10dc39"
+    },
+    {
+      "file": "patches/xnu/stage5-centry-v8.patch",
+      "bytes": 634,
+      "sha256": "abcb005884a658d76a71cd5579f42702b4f23b7a6f1773da8836fab6e14a93b9"
+    },
+    {
+      "file": "patches/xnu/stage5-centry-v9.patch",
+      "bytes": 1426,
+      "sha256": "cdc8d76c4f03443936f7a607d69a9dfbc16aaeeefe59d0694025ae5caff80841"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v11.patch",
+      "bytes": 2705,
+      "sha256": "3f8529a123571511161de690f23fd92ad9b50f3b72c472c8bb538617065893d2"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v12.patch",
+      "bytes": 752,
+      "sha256": "2b94df4b12e26e28c0aadd4b9a09888954494d626fcb548793578f3a853e2cc2"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v13.patch",
+      "bytes": 4297,
+      "sha256": "f627f806b8e86cf169c4536461570307ff372cac20dfa7d3adee3192fa217589"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v14.patch",
+      "bytes": 2736,
+      "sha256": "f76acd1181f522076ca55305e4b9af82cb8509f40bf10e7911892a0f59e7f6ed"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v15.patch",
+      "bytes": 3228,
+      "sha256": "df45a7a5224816ae863494f0ad82c4a031f45f7a943f907f82d3808a56fe42e4"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v16.patch",
+      "bytes": 3136,
+      "sha256": "8e3f38bd842d49da848a7b575442186e6793ae310fdab1dca4cfa92a8294971d"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v17.patch",
+      "bytes": 3112,
+      "sha256": "985853b17c19a3f0a49289f261be45fa729a193aed2f87c1e88d1a4cce927edb"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v18.patch",
+      "bytes": 381,
+      "sha256": "43fbecf7d82a5bde25533361b57d0e376d23bd1973d18f58a0537fca7689ff00"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v19.patch",
+      "bytes": 462,
+      "sha256": "632da0f754497d46f8a67bc7929e395b4617f903cfbe162a8b03380c4427bee4"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v20.patch",
+      "bytes": 1199,
+      "sha256": "28601902f225668a94fa60626710cd3519aafa52eebfd882acef2127df9b8b90"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v21.patch",
+      "bytes": 3434,
+      "sha256": "bd0b64b239b5e4dbc6c409cd6b9eae17efb8311281859cf48ce8e0eb00487e4d"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v22.patch",
+      "bytes": 3510,
+      "sha256": "9540710235f2ea61726a0587eb86a9059e12b6b696ebacca416ca1f6f9759a1c"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v23.patch",
+      "bytes": 4053,
+      "sha256": "edf898400f16fbc3fca1f8929df7d5641f25f24339af2d7f5794fdaa09a91066"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v24.patch",
+      "bytes": 3430,
+      "sha256": "9bfbbf37316b1e4ba92ec23ac4ba7bdef7d85b6f0f8e052b8e69b4af96f2ee40"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v25.patch",
+      "bytes": 1757,
+      "sha256": "5ffd559d6a7a642e6f769e74e075e0b398469c6aa95d3c34bf4cef04fa817608"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v26.patch",
+      "bytes": 1718,
+      "sha256": "271b54ab8fc78ab7d256b0c0b812a6ee6812dadfeb4663980c4c9ed1fb8808f3"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v27.patch",
+      "bytes": 1885,
+      "sha256": "75ac1ef00a524c3da2167089ae181da167b781d56a75136696e1262cb47d834b"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v28.patch",
+      "bytes": 952,
+      "sha256": "201dbf53140e5bf9b153989979314575e2b705adf0adf763c8f2f1f9252d8503"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v29.patch",
+      "bytes": 4859,
+      "sha256": "74c68fe6f4d93d8706e2845601d67f4b50579439cba2a6d2b12df528e000336d"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v30.patch",
+      "bytes": 2116,
+      "sha256": "ac7a567d8445ba0cef2e333bec466a8c86388322cf8f6e849772eac51fac176b"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v31.patch",
+      "bytes": 3834,
+      "sha256": "3e02a361ffbef03128fb4e3310cb3cab350c6a228995cfc47081afa9e3bfc8c0"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v32.patch",
+      "bytes": 6294,
+      "sha256": "9d1ec3138614ad1b7fb1e7a1bb3c23f62c7f3a65cb232c1100a617ab36d58f88"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v33.patch",
+      "bytes": 1112,
+      "sha256": "84a53a342f237ac366869290d78bd79c4942ebb1e741f7785662e3792849de17"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v34.patch",
+      "bytes": 19705,
+      "sha256": "c751298eefffedeb2a2ffb9b1172f52390c0d17c65ec85c1851c7b71f2a9ef42"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v35.patch",
+      "bytes": 30293,
+      "sha256": "5292e5e3d537745601ed8d7f211040f38933b09459d96633f94f8277beb1e591"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v36.patch",
+      "bytes": 8556,
+      "sha256": "669ad33344fdea3ebba0f6955eae4a03d9a082d46499f368d6fde4777e9f04de"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v37.patch",
+      "bytes": 5317,
+      "sha256": "055f0e9da8292b09688ebff708f1e385252f5a8455981964481538a852ed6c58"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v38.patch",
+      "bytes": 3836,
+      "sha256": "8343f029df732cf62b4e6811c22fda31dfa554ef7e6771ff492ee8b116c89fca"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v39.patch",
+      "bytes": 12472,
+      "sha256": "00ced18d3aa4b759a1e5f762bd5915e9163277d1564642e1f46c7511679e6dd8"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v40.patch",
+      "bytes": 3250,
+      "sha256": "f68bd3688d57849b03bd46145b2b3e9bb585a1622845e467ebfef80e821df4ec"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v41.patch",
+      "bytes": 878,
+      "sha256": "6c0462832fd86855a1e232ca52f437c7b590adb99612c7c297ce5b24e92636cf"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v42.patch",
+      "bytes": 1827,
+      "sha256": "321b7ec532e1597980ca00104075f4a8da5700ff024f703f5e18bb17bf306d63"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v43.patch",
+      "bytes": 1110,
+      "sha256": "80508880a726b44afbe94221552b86fdc320938938b3fbc24e8c60642747c32b"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v44.patch",
+      "bytes": 3823,
+      "sha256": "1fef0d8d30b18c1d6fea381e19bc53cf7ea9e4ccdb8e17ab65879e31c085c308"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v45.patch",
+      "bytes": 2607,
+      "sha256": "e34724ac213dd3efa8bf88a087c49a14e45c36177637e28208e6c54d3b6d81d9"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v46.patch",
+      "bytes": 2472,
+      "sha256": "5028bce0f5be3ecf148a497346ea8ccc6eb45b5dbc77a3f82ae35bee45cec70b"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v47.patch",
+      "bytes": 3414,
+      "sha256": "ec0106f7b883c042c0eacdfe6ba86c91dd29b16543b40ce75da2fb88115ce0ce"
+    },
+    {
+      "file": "patches/xnu/stage5-vminit-v48.patch",
+      "bytes": 3584,
+      "sha256": "1ea5b0f39e74cecc0b57919c71780f41916cb8e432fbe156ed590166ea57e4d3"
+    },
+    {
+      "file": "patches/xnu/mach-load-progress.patch",
+      "bytes": 15579,
+      "sha256": "ea9046ec8ee6323cc79b8f742037d913415d0e125f47fd9fbf66fa42f4fae1fe"
+    },
+    {
+      "file": "patches/xnu/signature-progress.patch",
+      "bytes": 5171,
+      "sha256": "e3d530608d2e001a452d5a7ceab30667000d33abdcd4279b60998638aec2784f"
+    },
+    {
+      "file": "patches/xnu/signature-tail.patch",
+      "bytes": 2299,
+      "sha256": "b37eadd2a918a33f9a52fcaeb8d0c02bd76a2ac8c0b3e5861c3074cfdd6281a9"
+    },
+    {
+      "file": "patches/xnu/ubc-blob-add.patch",
+      "bytes": 6255,
+      "sha256": "4548d70dae44393f7cb3f732c75e18d3528745e8aaad20c8b424064106e29fc2"
+    },
+    {
+      "file": "patches/xnu/ubc-deallocate.patch",
+      "bytes": 1662,
+      "sha256": "a4e23695863786c3ae8fb0f7958d258beafcb351b6a2b751a57a4d40b9455650"
+    },
+    {
+      "file": "patches/xnu/ubc-entitlement-window.patch",
+      "bytes": 2089,
+      "sha256": "1b5872868e6c2e1f15f965451e6e44bf04165532877d8c56addd5ae48cb419f5"
+    },
+    {
+      "file": "patches/xnu/amfi-context.patch",
+      "bytes": 1886,
+      "sha256": "382a7e9b586d3f868f3d3453d3a1cd5dc59327f14dc9d0ed494b75aaa23ea213"
+    },
+    {
+      "file": "patches/xnu/amfi-readiness.patch",
+      "bytes": 1642,
+      "sha256": "558ef9029498a6359194d4de6f5f05f735f3d16ea9a11cf47ac223a78ffe5b6b"
+    },
+    {
+      "file": "patches/xnu/post-load-exec.patch",
+      "bytes": 4538,
+      "sha256": "7332e35b791c0bedd42d7cab72eeef5a3807959e89f989b53a5bfb5fc8fe1fe7"
+    },
+    {
+      "file": "patches/xnu/exec-copyout.patch",
+      "bytes": 4537,
+      "sha256": "322825aebdf48c46130ec0b671a6e2fa2629998cd505848b26e53729e578c845"
+    },
+    {
+      "file": "patches/xnu/exec-tail.patch",
+      "bytes": 3291,
+      "sha256": "16ba368fd9b941f5fcc0e4e670d007909a57a4407de72e1d807ea722d8f2249a"
+    },
+    {
+      "file": "patches/xnu/exec-return.patch",
+      "bytes": 4210,
+      "sha256": "e4788b2e8460cb006876834ded9ed21bb8f03988c13386a29bd11c86d52b10cb"
+    },
+    {
+      "file": "patches/xnu/task-switch.patch",
+      "bytes": 6914,
+      "sha256": "f0eb5ad4a66eca7db61a67c7ef80d0c23b20d63552543d985173ab965e03fbba"
+    },
+    {
+      "file": "patches/xnu/signature-retry3.patch",
+      "bytes": 5579,
+      "sha256": "2bb5d8bacdc9e7d36bfb25c6107ef8297fa8b3de3c40961555c9a56919f6fb02"
+    },
+    {
+      "file": "patches/xnu/taskgated-validity.patch",
+      "bytes": 2626,
+      "sha256": "fcd28ab758f0e2ed7dc6294a50b9bdba8d0ceeae8b5826601f41ea1d9816ec52"
+    },
+    {
+      "file": "patches/xnu/post-upcall.patch",
+      "bytes": 2204,
+      "sha256": "6af516a6a3ed885abba12aea5ba1693886e73041fc4736ebb1c808f2e03f1770"
+    },
+    {
+      "file": "patches/xnu/task-port-split.patch",
+      "bytes": 1462,
+      "sha256": "41abab67fe5f3bbd812ea7edd8f8e3069682b1455c8292ae43434004a171db9c"
+    },
+    {
+      "file": "patches/xnu/signature-entitlements.patch",
+      "bytes": 3383,
+      "sha256": "60e8f8ffebe8d64ecf0bcfa0634196491757877ab6f6ee41f761cdf4ed376370"
+    },
+    {
+      "file": "patches/xnu/entitlement-unavailable.patch",
+      "bytes": 2881,
+      "sha256": "bceb9734675e60bf5d62c420c37338e5a03c9ec44e4c3e1cdc4c5f27b4b85165"
+    },
+    {
+      "file": "patches/xnu/user-return.patch",
+      "bytes": 6395,
+      "sha256": "608dfb67cf66044041db8d6bc2af99c46af5ee5581dc1dc26339de7e8627e69a"
+    },
+    {
+      "file": "patches/xnu/exec-handoff.patch",
+      "bytes": 5039,
+      "sha256": "78a9c2daddc1d6c7588e8b51bf7bd049cb92d51555bea4f2424fe7b9e74b9e28"
+    },
+    {
+      "file": "patches/xnu/user-fault.patch",
+      "bytes": 6141,
+      "sha256": "a8f2f603d7bcb58082b9154a02af86c807a458f3258efe5a5ed9a91c5dd5904f"
+    },
+    {
+      "file": "patches/xnu/post-fault.patch",
+      "bytes": 4995,
+      "sha256": "6320e7ea54b9a02dfd2e6ed2a7317fc29809456b73ba309c6c75edc7adf83e34"
+    },
+    {
+      "file": "patches/xnu/classified-sync.patch",
+      "bytes": 2462,
+      "sha256": "128691d75e37493371132493075f5cc1e14e3b2af3c3a42a70aa7ec0c030c285"
+    },
+    {
+      "file": "patches/xnu/data-fault.patch",
+      "bytes": 2008,
+      "sha256": "8174c6bbec5535438828b597e132334b1442234e4cd2f80c550e05013b707a91"
+    },
+    {
+      "file": "patches/xnu/rolling-data.patch",
+      "bytes": 3235,
+      "sha256": "56355db36d145e99ad7a81496288be9fa7a5af17e2a285c614f23017381755ec"
+    },
+    {
+      "file": "patches/xnu/rolling-abort-return.patch",
+      "bytes": 3802,
+      "sha256": "a6f497164efb39b766573e02ec8efa2b5bfc302276fc10548eb51fee19be647f"
+    },
+    {
+      "file": "patches/xnu/late-return.patch",
+      "bytes": 5136,
+      "sha256": "1bfbfa473c198458b6320b55866c92876140bc00b270fcb6594be398fbd9be99"
+    },
+    {
+      "file": "patches/xnu/restore-markers.patch",
+      "bytes": 5634,
+      "sha256": "375db23e356ebd719be4045d0ebcf369baa69eac88f8ecad65ed59bc507b6ca1"
+    },
+    {
+      "file": "patches/xnu/final-gpr-marker.patch",
+      "bytes": 2303,
+      "sha256": "551bd08dcd903aeaeb9658480707ae93300bf2b4d9d957d71246136b775c28a0"
+    },
+    {
+      "file": "patches/xnu/post-sp-marker.patch",
+      "bytes": 2557,
+      "sha256": "5d8a114017dda24813595d18897ba9605c32fb917ecc1393d99099332cd9c8ee"
+    },
+    {
+      "file": "patches/xnu/next-exception.patch",
+      "bytes": 4001,
+      "sha256": "629616c37cebf67200346f73042dc0a06f6a352b55f5201b98682162ee8f9c3e"
+    },
+    {
+      "file": "patches/xnu/next-snapshot.patch",
+      "bytes": 3837,
+      "sha256": "31360ae79260007c613b245bc57eec234f59be40cb9bc46adfb95a553a078d31"
+    },
+    {
+      "file": "patches/xnu/return-dedup.patch",
+      "bytes": 3848,
+      "sha256": "6ea444ba921de78217d80172746277768e8407f83a04cbc21240b7494c778cd8"
+    },
+    {
+      "file": "patches/xnu/post8-el0.patch",
+      "bytes": 3821,
+      "sha256": "0587d1814074a2f18882899a5393efc0ff5a090671924c0aa54713179c9f64c9"
+    },
+    {
+      "file": "patches/xnu/irq8-progress.patch",
+      "bytes": 10120,
+      "sha256": "a777765b458b525efe2dc5b84ba725c60514a856524b6ec2f996de9b649c7335"
+    },
+    {
+      "file": "patches/xnu/postirq-entry.patch",
+      "bytes": 3665,
+      "sha256": "a5efac7a53743d2c7c2c0fec344814421e8f1d695b329cb62dde34cf8a592b4c"
+    },
+    {
+      "file": "patches/xnu/irq-window.patch",
+      "bytes": 9140,
+      "sha256": "bc315f659cf7dc8b2afab42b4f1e3511d03a8956c32783b344f0db93ae0e02ec"
+    },
+    {
+      "file": "patches/xnu/quiet-irq.patch",
+      "bytes": 7379,
+      "sha256": "8aaa4ad3a9dcc842fe8cd3404ee7fb8159071c878d9f2e0a6e842245b39aa5e0"
+    },
+    {
+      "file": "patches/xnu/next-events.patch",
+      "bytes": 13225,
+      "sha256": "bd7b1947c0a903d981aba4ca8d5190cf7349ad6fc074db8fcdfb625f2cc655fc"
+    },
+    {
+      "file": "patches/xnu/undef-word.patch",
+      "bytes": 3681,
+      "sha256": "7f645e2ea9d42693cdf204c9630af8066dbeb4ff0b155faec8d9511efabe99d1"
+    },
+    {
+      "file": "patches/xnu/byte-chain.patch",
+      "bytes": 8633,
+      "sha256": "41e51fa81290b717f350d784f21ef5b418af0a0e4c536dffb06f08a596ca3c21"
+    },
+    {
+      "file": "patches/xnu/ramdisk-stages.patch",
+      "bytes": 6433,
+      "sha256": "97f1fbadfad78ec62763e2d1306e28efe82763ec7f36b105d8cef232dea29202"
+    },
+    {
+      "file": "patches/xnu/peinit-snapshot-v93.patch",
+      "bytes": 3252,
+      "sha256": "555a1d420ee7ce0b75705fb23c43121ccc8d92c55c12258d21da26692619663c"
+    },
+    {
+      "file": "patches/xnu/peinit-preentry-v94.patch",
+      "bytes": 8250,
+      "sha256": "e4176befa7ba2f4650a1b1ae3b49eb26a51e2854a984aa1e04680c9543751f61"
+    },
+    {
+      "file": "patches/xnu/arm-prepeinit-v95.patch",
+      "bytes": 3774,
+      "sha256": "e23ae660b94ef0b315ab363f308392f98b3286a3458f0ade82e718e396cce158"
+    },
+    {
+      "file": "patches/xnu/arm-rebase-v96.patch",
+      "bytes": 3780,
+      "sha256": "89f47561dafe2260f0e77e9adda8d78e65aeff8006778396d065221579e95573"
+    },
+    {
+      "file": "patches/xnu/arm-pre-rebase-v97.patch",
+      "bytes": 3977,
+      "sha256": "01c8a18a45367d47ad311b19c4e6df284d207a757a783e438503f31e87f55ac8"
+    },
+    {
+      "file": "patches/xnu/arm-presign-v98.patch",
+      "bytes": 6024,
+      "sha256": "5af96be20f500a33ed40541cb120c17b9c4ff619d332350d0f0719484c567ab6"
+    },
+    {
+      "file": "patches/xnu/arm-presign-v99.patch",
+      "bytes": 4049,
+      "sha256": "e26c83bee0bd46ddf7747ef5f87ed50278625a65f13d85328ca5cdcd8839a0e3"
+    },
+    {
+      "file": "patches/xnu/start-fb-l1-reuse-v101.patch",
+      "bytes": 2722,
+      "sha256": "089a2fa47c47e38fa6a604ca16042239b4d7a2d760304b5386f325337ec98607"
+    },
+    {
+      "file": "patches/xnu/fb-exclusive-alias-v102.patch",
+      "bytes": 2682,
+      "sha256": "98abc4edb9d268639380838c2933085c090870d41a27a542b03dc60305c54aee"
+    },
+    {
+      "file": "patches/xnu/late-progress-v103.patch",
+      "bytes": 17142,
+      "sha256": "ee276c826361c680a7e369f0e299de68f0f3ce82e77661a7abed1ac1eb5090a3"
+    },
+    {
+      "file": "patches/xnu/panic-state-v104.patch",
+      "bytes": 9510,
+      "sha256": "9c3842f1011c002a24d054cdb1a150edc49941a569d4eb7d3a821416605cbded"
+    },
+    {
+      "file": "patches/xnu/entitlement-unavailable-v105.patch",
+      "bytes": 3046,
+      "sha256": "d0713238f3d52c043af49a18568c875ce8cd18e4ffe013cce4bdd2dc4754ca7d"
+    },
+    {
+      "file": "patches/xnu/rootfs-v2.patch",
+      "bytes": 28448,
+      "sha256": "158243aba7ac6a3b0bdee1a9371408c1e2a94474589ba934cc99d0f5b5dd08d0"
+    },
+    {
+      "file": "patches/xnu/compressed-input.patch",
+      "bytes": 15336,
+      "sha256": "1a67a2d42c6dadd81727b7d80716db8e76ce64e3c5df162836ebadca1c085c26"
+    },
+    {
+      "file": "patches/xnu/cpg-backing-gate.patch",
+      "bytes": 4808,
+      "sha256": "b47f77d1f00d31879407f4dd764f18ba1311c600a432dc81c06e0151e30ee8a0"
+    },
+    {
+      "file": "patches/xnu/cpg-reserved-backing.patch",
+      "bytes": 9351,
+      "sha256": "22c1c644d42022474b47f3e1225c4e4ff44a37a58a1bcd9f4fc86a62486a7aa6"
+    },
+    {
+      "file": "patches/xnu/exact-bootstrap-edges.patch",
+      "bytes": 8837,
+      "sha256": "e7b3bc60dd2d94cf44b55f492054327972c1090ca6ed75305db22a6406f94603"
+    },
+    {
+      "file": "patches/xnu/iobsd-wait-v154.patch",
+      "bytes": 4785,
+      "sha256": "8fa23343181ff6ddc3af16c2e5e714d93e0b58333eac36fd52785e820c72d675"
+    },
+    {
+      "file": "patches/xnu/root-sleep-v155.patch",
+      "bytes": 8824,
+      "sha256": "13dced19286b923637fa384dded0844ad89e0474605e7e5f18cc0e8b9c6e2962"
+    },
+    {
+      "file": "patches/xnu/thread-invoke-v156.patch",
+      "bytes": 8321,
+      "sha256": "83973a4ef9b3cbd1fcb8b54d303d60ad7eab5e93c17dfa7551b2940f65f039e1"
+    },
+    {
+      "file": "patches/xnu/continuation-v157.patch",
+      "bytes": 5404,
+      "sha256": "1f47d456020b53037e014a4df51b4f9da12aa1bf6d1a760cd8832ee56b378b64"
+    },
+    {
+      "file": "patches/xnu/stack-boundary-v158.patch",
+      "bytes": 4766,
+      "sha256": "9e076fe9777652495474c9baa9c2914ec720d99d96a1cabe50b7cd08447fa651"
+    },
+    {
+      "file": "patches/xnu/maint-irq-v159.patch",
+      "bytes": 8552,
+      "sha256": "79f468403a56f33e050de775db212db9a5886c2996a504238b08a54a4a7bb93d"
+    },
+    {
+      "file": "patches/xnu/timer-daemon-v160.patch",
+      "bytes": 6444,
+      "sha256": "a43a9b869f4868b16c25713b54cb23a59e9ae74dd8e1697b8d00186aeefc32cf"
+    },
+    {
+      "file": "patches/xnu/iobsd-empty-match.patch",
+      "bytes": 978,
+      "sha256": "46f2d804c01e50c8d18b8ff0fc854ead00809a45af6539e102ad34d2a64e3f15"
+    },
+    {
+      "file": "patches/xnu/root-mount.patch",
+      "bytes": 2278,
+      "sha256": "cc44056c724483621a52748979e55ffd38601aecb555c853506d5c694f4baf6a"
+    },
+    {
+      "file": "patches/xnu/md0.patch",
+      "bytes": 8503,
+      "sha256": "74969134274b077badffc1f72d972d92b573af745bcb79d23c50e355381f96e8"
+    },
+    {
+      "file": "patches/xnu/bootargs-origin.patch",
+      "bytes": 3506,
+      "sha256": "970ce661e28e16ed43b5ca6f77dfe82028a91b9456128ce29962e51ceedf2a15"
+    },
+    {
+      "file": "patches/xnu/dyld-report.patch",
+      "bytes": 5597,
+      "sha256": "98d79923496a644e9d72ca5fb47bc5e966021161c4a2638b26f2eb20f12e8baf"
+    },
+    {
+      "file": "patches/xnu/cache-io.patch",
+      "bytes": 4936,
+      "sha256": "abb2914b2e4bda1b5be67343ed8d916c906963ca1c5bfc2e873ae5bf4c716af2"
+    },
+    {
+      "file": "patches/xnu/pid1-trace-context.patch",
+      "bytes": 5198,
+      "sha256": "5cfa87211418444507baa25dbe2fd71e5c8e3a6f243fe18ab113adfd682eec88"
+    },
+    {
+      "file": "patches/xnu/xnu-10063.141.1-sparse-index.patch",
+      "bytes": 3974,
+      "sha256": "d0a2da8ca1a0b4021629b0ecaadad20c0e6cf7b3205f8d780242a60034f44d91"
+    },
+    {
+      "file": "patches/xnu/xnu-10063.141.1-security-init.patch",
+      "bytes": 2093,
+      "sha256": "f9ea76df15b01c8073c0fe8e38a1c05ac9db9202c393811756f6b616275b4675"
+    },
+    {
+      "file": "patches/xnu/amfi-order.patch",
+      "bytes": 6757,
+      "sha256": "fd7ce9ab825df12852af43456840dbcd019da0dc4c1319bf763bc97860f0a086"
+    },
+    {
+      "file": "patches/xnu/iokit-cells.patch",
+      "bytes": 3255,
+      "sha256": "46f5cf0d13ed2a7e18228e43d14b32642aab583a2bbe98deab383206021ad753"
+    },
+    {
+      "file": "patches/xnu/corecrypto-once-v170.patch",
+      "bytes": 1182,
+      "sha256": "67db9833e99911c7117a0870f4ecfd8cdc60544bcfbede711966eae88574ec69"
+    },
+    {
+      "file": "patches/xnu/macf-cells-v171.patch",
+      "bytes": 3715,
+      "sha256": "51da576f3ecff9fe4a94961914aa998d5238ee8cda930999ac9b5d0eac750944"
+    },
+    {
+      "file": "patches/xnu/panic-macf-v172.patch",
+      "bytes": 1725,
+      "sha256": "63b5d0f5f02254a00dbf48859348d07ae5c81b47f3effacf99e484afcb9e7fcb"
+    },
+    {
+      "file": "patches/xnu/adt-boot-manifest-v175.patch",
+      "bytes": 424,
+      "sha256": "05874fa7af19b52581f7641151cb3bf8b187efa8d553495f9d746bbf16f3e515"
+    },
+    {
+      "file": "patches/xnu/zzyc-owner-skip-launch-constraints.patch",
+      "bytes": 1244,
+      "sha256": "860ee4868bdf227e3311ae1e8d647e55f04aa530c9a5a1ab4a892fe03bf117c4"
+    },
+    {
+      "file": "patches/xnu/v179-sysctl-diag.patch",
+      "bytes": 11301,
+      "sha256": "6ec9424f8ecb4d869977a0f331881ccb81113399f9983f0af8e599ffa678d847"
+    },
+    {
+      "file": "patches/xnu/v180-native-ioaes.patch",
+      "bytes": 10351,
+      "sha256": "e48abb412563256f8e566236222272596fb5cb568aadbb96b809c54ea4b36888"
+    },
+    {
+      "file": "patches/xnu/v181-wdt-pet-fcntl.patch",
+      "bytes": 5427,
+      "sha256": "a7b26ab5bab0254532459f0629e212a200a5bfd8dc8656f37166e383e73c77fc"
+    },
+    {
+      "file": "patches/xnu/v182-native-pmgr-nub.patch",
+      "bytes": 5554,
+      "sha256": "570f4a4a8aa393401bfa0e79c7292951aeb459d047391777a90a44b44b0774e1"
+    },
+    {
+      "file": "patches/xnu/v183-mockfs-fsid.patch",
+      "bytes": 1862,
+      "sha256": "698393b5213e46762c772039a4c60184bdb57174ae5040a1fe108bd8ebc1296b"
+    },
+    {
+      "file": "patches/xnu/v184-launchd-reason.patch",
+      "bytes": 4178,
+      "sha256": "a69b1ae1429a3db3e9c63d776faf2d975e7e89240568f72efbee9901cbd9422f"
+    },
+    {
+      "file": "patches/xnu/v185-rootfs-v3.patch",
+      "bytes": 32218,
+      "sha256": "aeab85b5b984f997a9964e81efff071239aff47a3215491cf913a9f4f7444ab9"
+    },
+    {
+      "file": "patches/xnu/v186-child-telemetry.patch",
+      "bytes": 10254,
+      "sha256": "5e311717e51a5fa1cb7e2c9224d1b20b232547bf53f63d8ceb2b4b86c25c6d10"
+    },
+    {
+      "file": "patches/xnu/v187-daemon-roster-trap.patch",
+      "bytes": 15523,
+      "sha256": "e1ee799035b79ecdf953cc66fece176c30247eaa06e1b078a00ea6c0bddc56de"
+    },
+    {
+      "file": "patches/xnu/v188-iosurface-backboardd.patch",
+      "bytes": 15598,
+      "sha256": "bf7cc0819e259587ce9a4f9f6a6bf2105ec4970ccf47da018aabcae43d90f6ec"
+    },
+    {
+      "file": "patches/xnu/v189-iomfb-iohid.patch",
+      "bytes": 18190,
+      "sha256": "52cbaabd15ba2ab1335a551776f10d82c3dcc8c8f93f4b011ca8263e9ff4c4a6"
+    },
+    {
+      "file": "patches/xnu/v190-bb-exception-msg.patch",
+      "bytes": 10791,
+      "sha256": "bb0fde5bc5456c5fc13a95754feb19b1a9e0546d8890584d54753d9b9829bea3"
+    },
+    {
+      "file": "patches/xnu/v191-bb-nsexception-detail.patch",
+      "bytes": 8693,
+      "sha256": "e141ac174dd733f9d2d836c3a00eb462f8e869d661627ddc79fa0b69af90cf25"
+    },
+    {
+      "file": "patches/xnu/v192-containermanagerd-windowserver.patch",
+      "bytes": 8666,
+      "sha256": "986d40d6e47747450883eb7f84105bafe7b485542701ec3489060b72aabe9a78"
+    },
+    {
+      "file": "patches/xnu/v193-cm-trap-detail.patch",
+      "bytes": 11233,
+      "sha256": "fba2c4e0e80dc6a9a52ab2cfd13972d6bec9d5c814d9e7f24b55d4c4e8f641f4"
+    },
+    {
+      "file": "patches/xnu/v194-mockfs-sqlite-wal.patch",
+      "bytes": 15316,
+      "sha256": "179ebc6cb280849f82405676bf942a3953beba999b6d7dcb176e75cf1d43fa85"
+    },
+    {
+      "file": "patches/xnu/v195-mockfs-caps-local.patch",
+      "bytes": 9357,
+      "sha256": "739015a03eb7513c486c50ae1b56c7e3ae3eae86af4aad616b60bcc2214b4844"
+    },
+    {
+      "file": "patches/xnu/v196-ubc-setsize-fix.patch",
+      "bytes": 2211,
+      "sha256": "16d4628a8cc32cb205922c8512d0178638f7e0cdf8cae6650a70e9793b2cf10a"
+    },
+    {
+      "file": "patches/xnu/v197-cm-syscall-xray.patch",
+      "bytes": 13324,
+      "sha256": "e88adbbfaa3f53bed7ec1493a8a2bef1df59ec5dc5bdfe9c33dd5a5896bb4e10"
+    },
+    {
+      "file": "patches/xnu/v198-cm-segv-detail.patch",
+      "bytes": 11319,
+      "sha256": "e4f1cd3e3708cb0b402a05b0b253f917d8baab730b0617ced72bc12fa0c6b6a5"
+    },
+    {
+      "file": "patches/xnu/v199-icu-windowserver.patch",
+      "bytes": 7480,
+      "sha256": "27197c271faa774b7f7a82e8405ea28fa9022b7b119721203156e6cb08bd410c"
+    },
+    {
+      "file": "patches/xnu/v200-mockfs-realpath-dp-acl.patch",
+      "bytes": 9100,
+      "sha256": "ade7d31d0d37cb05e25712ceeb2044abbb86e7ed4662b40630dfd4202f2854c2"
+    },
+    {
+      "file": "patches/xnu/v201-bb-exc-reason.patch",
+      "bytes": 7554,
+      "sha256": "ec0be869ee5bbba120e53dca727dc93efb34f05dc4efc57e621ac66f5b54c207"
+    },
+    {
+      "file": "patches/xnu/v202-cm-xpc-reply-xray.patch",
+      "bytes": 14857,
+      "sha256": "1b698f239c82fab01bb405129f4c11e9cfb2909be3a2f7cbec120f8a485c38d6"
+    },
+    {
+      "file": "patches/xnu/v203-cm-bb-ipc-xray.patch",
+      "bytes": 15641,
+      "sha256": "471b349a8421318ef0356125a551500bdfab38c0ecb4b8b3d500e1aaaaf6677a"
+    },
+    {
+      "file": "patches/xnu/v204-applekeystore-windowserver.patch",
+      "bytes": 15670,
+      "sha256": "20b1aa690624cefe08700b7f51e5d7c4eda4714b2085b7432b183dc5c2c3e53e"
+    },
+    {
+      "file": "patches/xnu/v205-aks-der-state.patch",
+      "bytes": 7616,
+      "sha256": "8a4223c9b42e2571be61d645f9d5918309520624ec71fd8d33040f43cad9c4a9"
+    },
+    {
+      "file": "patches/xnu/v206-cm-blocked-stack-launchd-err.patch",
+      "bytes": 11996,
+      "sha256": "757de5d87ab296fbfa98e16b62e744c2ef8f25fbcfdf815b5c0977bec5f87cc5"
+    },
+    {
+      "file": "patches/xnu/v207-macf-policy-windowserver.patch",
+      "bytes": 12436,
+      "sha256": "b4b43945841a76cbbe0fbda433065d58f1c230757eb56d095fe07b2774cae257"
+    },
+    {
+      "file": "patches/xnu/v208-bb-new-abort-xray.patch",
+      "bytes": 10774,
+      "sha256": "d33f12e2628c20a11c79be38dc3a602561c011df7a9261babf5a47082dd07e50"
+    },
+    {
+      "file": "patches/xnu/v209-macf1516-bb-deepstack.patch",
+      "bytes": 6095,
+      "sha256": "c7ce3b477aa19ce8e328b99419aae480bfc2a0fb7ed80f3948f9692c7e881d6d"
+    },
+    {
+      "file": "patches/xnu/v210-backboard-plist-ws.patch",
+      "bytes": 7866,
+      "sha256": "a9e4069a1430338279a26e4f7acce6b1d29521a8ca25524107efec0706753080"
+    },
+    {
+      "file": "patches/xnu/v211-iomfb-dotpitch-sb-xray.patch",
+      "bytes": 15345,
+      "sha256": "184ffd607ba028b24a6804190a54a1699eeda06e93ebdcd12b7a2f1d4364af3e"
+    },
+    {
+      "file": "patches/xnu/v212-sb-awp-lr0-lr7-xray.patch",
+      "bytes": 8798,
+      "sha256": "0379f325c34929f5eaec8af9ab1e5b2a41fd0119e87068561da03f3acb2e16fb"
+    },
+    {
+      "file": "patches/xnu/v213-trampolines-sb-ws.patch",
+      "bytes": 6978,
+      "sha256": "785b336b29270a27563902c92b5325588667805a1d68fd65f7bfc6f307434a4d"
+    },
+    {
+      "file": "patches/xnu/v214-sb-sigtrap-xray.patch",
+      "bytes": 14898,
+      "sha256": "e326d3628047953064cb9d751366c8c8e9d6290e20bc9a8d0b8109a19c29477e"
+    },
+    {
+      "file": "patches/xnu/v215-armio-disp0-cadisplay.patch",
+      "bytes": 9361,
+      "sha256": "8260ef4fb5eab204da7cdbb96c06a791ac13d410722f64008787539d24dfad56"
+    },
+    {
+      "file": "patches/xnu/v216-percpu-fix-cadisplay.patch",
+      "bytes": 1940,
+      "sha256": "5946c1372f7eb528af4340a37a862fa8ad3466ccba40ed92b008af6ef2b0b36b"
+    },
+    {
+      "file": "patches/xnu/v217-display-scale-sb.patch",
+      "bytes": 2623,
+      "sha256": "3724f0c063f476b2b491ec03525fbf2a693e130de64affb832ac6c3342f67789"
+    },
+    {
+      "file": "patches/xnu/v218-aks-attach-root.patch",
+      "bytes": 3332,
+      "sha256": "c24d752fd6c08b2ba82e417125164db3b313afd3c8c3a51b72b25d0ebeb18b78"
+    },
+    {
+      "file": "patches/xnu/v219-sb-segv-xray.patch",
+      "bytes": 9279,
+      "sha256": "5cc83b9a829ebf5c0e829806475c80cd99ca64d84d3dff4b26342f9ec436f7df"
+    },
+    {
+      "file": "patches/xnu/v220-sbui-cf-frameworks.patch",
+      "bytes": 8820,
+      "sha256": "d7d564afae9ee5369fd71157617cff7a13dd4f7e96defe72b0a37f27b3a12dd4"
+    },
+    {
+      "file": "patches/xnu/v221-sb-nse-swap-xray.patch",
+      "bytes": 9123,
+      "sha256": "af7796bd2823ade4b93b6b35fc8ef1b126bcd00aedc73232495da6527671b857"
+    },
+    {
+      "file": "patches/xnu/v222-sb-nse-deep-stack.patch",
+      "bytes": 7975,
+      "sha256": "cb099f5491a05def0050cf048c9da4199d47895bf2e3f6bbc762601dca229df7"
+    },
+    {
+      "file": "patches/xnu/v223-mobileicons-sbui.patch",
+      "bytes": 9734,
+      "sha256": "09429249b72e957a6e171472c6a42f0a6980afa4c048aa46a5bd9730eda30382"
+    },
+    {
+      "file": "patches/xnu/v224-live-iosurface-blit.patch",
+      "bytes": 11152,
+      "sha256": "40b25a3cb1c36d3a664e9c739d7accd73243bdb1d92d5e6841f38538a7539f31"
+    },
+    {
+      "file": "patches/xnu/v225-iosurface-scan-xray.patch",
+      "bytes": 22020,
+      "sha256": "389767feee82f1363ad0c69086b603945a899ecdfd6534f7129e861d8325d9a0"
+    },
+    {
+      "file": "patches/xnu/v226-sb-bb-stack-xray.patch",
+      "bytes": 16311,
+      "sha256": "17280cbfb9cf1824f5951af4677bd53b80690f88615e7466bd0a45a5d5c2d227"
+    },
+    {
+      "file": "patches/xnu/v227-sb-blocking-xpc-xray.patch",
+      "bytes": 10346,
+      "sha256": "14bf08698327f6e630bffde39acb0a23d89bc6919b4011268fc61f01e4a3489f"
+    }
+  ]
+}

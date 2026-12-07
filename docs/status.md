@@ -1,10 +1,25 @@
 # G0345D port status
 
-Updated 2026-12-03. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
-20F66 / Darwin 22.5.0. Current V160 diagnostics use native-only XNU
-8796.121.2, 151 ordered patches, skipped prelink and no 20F66 donor kexts.
-The earlier 46-patch source export is preserved separately. No complete iOS
-system boot or qualified userland has been demonstrated.
+Updated 2026-12-07. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+20F66 / Darwin 22.5.0.
+
+## V223–V227 userland & compositor checkpoint: 2026-12-07
+
+Volatile RAM boots on G0345D now execute XNU 8796.121.2 with 13 authentic
+20F66 donor kexts prelinked and a RAM-staged MockFS v3 / CPG root filesystem:
+
+- **V223**: `SpringBoard`, `backboardd`, `containermanagerd`, `lsd`, `keybagd`,
+  `notifyd`, `amfid`, and `configd` all run simultaneously with **zero crashes**
+  (`0` `SIGTRAP`, `0` `SIGABRT`, `0` `SIGSEGV`, 15 live processes).
+- **V224–V225**: Live `IOSurfaceRoot` scanner (`cap = 512`) and `1080×1920`
+  RGB24 framebuffer CPU blit pipeline verified on hardware; `Swap #1` confirmed
+  as `backboardd`'s initial blank/clear swap.
+- **V226**: Main-thread unslid stack capture confirmed `backboardd` is idle in
+  `CoreFoundation` `CFRunLoopRunSpecific`, while `SpringBoard` is blocked in a
+  synchronous `Foundation` `NSXPCConnection` call (`mach_msg2_trap`).
+- **V227**: Host-built and offline-verified (`SB F7..F16` + sync XPC payload
+  snooper), ready for the next volatile RAM boot.
+- See the [sanitized V223–V227 source and progress export](../diagnostics/ios16-20F66-v227/README.md).
 
 ## V160 XNU checkpoint: 2026-12-03
 

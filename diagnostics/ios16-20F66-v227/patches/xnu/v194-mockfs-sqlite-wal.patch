@@ -1,0 +1,341 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V193 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V194 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/bsd/miscfs/mockfs/mockfs_vnops.c
++++ b/bsd/miscfs/mockfs/mockfs_vnops.c
+@@ -33,6 +33,8 @@
+ #include <miscfs/mockfs/mockfs_vnops.h>
+ #include <sys/ubc.h>
+ #include <sys/fcntl.h>
++#include <sys/lockf.h>
++#include <sys/unistd.h>
+ #include <sys/mount_internal.h>
+ #include <sys/vnode_internal.h>
+ #include <vfs/vfs_support.h>
+@@ -55,10 +57,9 @@
+ 	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
+ 	return ((ap->a_mode & FWRITE) && (!node || !node->writable)) ? EROFS : 0;
+ }
+-static int mockfs_mmap(struct vnop_mmap_args *ap)
++static int mockfs_mmap(struct vnop_mmap_args *ap __unused)
+ {
+-	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
+-	return node && node->volatile_node ? ENOTSUP : 0;
++	return 0;
+ }
+ 
+ int mockfs_readdir(struct vnop_readdir_args *ap);
+@@ -262,6 +263,9 @@
+ 		void *copy;
+ 		size_t amount;
+ 		if (offset < 0) return EINVAL;
++		if (ubc_is_mapped_writable(vp) && uio_resid(ap->a_uio) > 0) {
++			(void)ubc_msync(vp, offset, offset + (off_t)uio_resid(ap->a_uio), NULL, UBC_PUSHDIRTY | UBC_SYNC);
++		}
+ 		lck_mtx_lock(&mnt->mockfs_mnt_mtx);
+ 		if ((uint64_t)offset >= fsnode->size) { lck_mtx_unlock(&mnt->mockfs_mnt_mtx); return 0; }
+ 		amount = (size_t)(fsnode->size - (uint64_t)offset);
+@@ -387,7 +391,35 @@
+ 	if (mockfs_mnt->mockfs_memory_backed) {
+ 		panic("mockfs_pagein called for a memory-backed device");
+ 	}
+-	if (fsnode->volatile_node) return ENOTSUP;
++	if (fsnode->volatile_node) {
++		vm_offset_t ioaddr = 0;
++		kern_return_t kret = ubc_upl_map(ap->a_pl, &ioaddr);
++		if (kret != KERN_SUCCESS) {
++			if ((ap->a_flags & UPL_NOCOMMIT) == 0) {
++				ubc_upl_abort_range(ap->a_pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
++				    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
++			}
++			return EIO;
++		}
++		lck_mtx_lock(&mockfs_mnt->mockfs_mnt_mtx);
++		char *dst = (char *)(ioaddr + ap->a_pl_offset);
++		size_t copy_len = 0;
++		if (ap->a_f_offset >= 0 && (uint64_t)ap->a_f_offset < fsnode->size && fsnode->volatile_data != NULL) {
++			uint64_t avail = fsnode->size - (uint64_t)ap->a_f_offset;
++			copy_len = avail < ap->a_size ? (size_t)avail : ap->a_size;
++			memcpy(dst, (const char *)fsnode->volatile_data + ap->a_f_offset, copy_len);
++		}
++		if (copy_len < ap->a_size) {
++			bzero(dst + copy_len, ap->a_size - copy_len);
++		}
++		lck_mtx_unlock(&mockfs_mnt->mockfs_mnt_mtx);
++		(void)ubc_upl_unmap(ap->a_pl);
++		if ((ap->a_flags & UPL_NOCOMMIT) == 0) {
++			ubc_upl_commit_range(ap->a_pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
++			    UPL_COMMIT_FREE_ON_EMPTY);
++		}
++		return 0;
++	}
+ 
+ 	return cluster_pagein(ap->a_vp, ap->a_pl, ap->a_pl_offset, ap->a_f_offset, ap->a_size, fsnode->size, ap->a_flags);
+ }
+@@ -617,6 +649,9 @@
+ 	if (amount > 64ULL * 1024 * 1024 - (uint64_t)offset) return EFBIG;
+ 	end = (uint64_t)offset + amount;
+ 	capacity = (end + 4095) & ~4095ULL;
++	if (ubc_is_mapped(ap->a_vp, NULL)) {
++		(void)ubc_msync(ap->a_vp, offset, (off_t)end, NULL, UBC_PUSHDIRTY | UBC_INVALIDATE | UBC_SYNC);
++	}
+ 	copy = kalloc_data(amount, Z_WAITOK);
+ 	if (!copy) return ENOMEM;
+ 	/* Reserve bounded backing before consuming the caller's uio. */
+@@ -786,6 +821,127 @@
+ 	return 0;
+ }
+ 
++static int
++mockfs_pageout(struct vnop_pageout_args *ap)
++{
++	mockfs_fsnode_t fsnode = (mockfs_fsnode_t)ap->a_vp->v_data;
++	mockfs_mount_t mockfs_mnt = (mockfs_mount_t)fsnode->mnt->mnt_data;
++	vm_offset_t ioaddr = 0;
++	int error = 0;
++
++	if (!fsnode->writable || !fsnode->volatile_node) {
++		if ((ap->a_flags & UPL_NOCOMMIT) == 0) {
++			ubc_upl_abort_range(ap->a_pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
++			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
++		}
++		return EROFS;
++	}
++	if (ap->a_f_offset < 0) {
++		if ((ap->a_flags & UPL_NOCOMMIT) == 0) {
++			ubc_upl_abort_range(ap->a_pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
++			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
++		}
++		return EINVAL;
++	}
++	if (ubc_upl_map(ap->a_pl, &ioaddr) != KERN_SUCCESS) {
++		if ((ap->a_flags & UPL_NOCOMMIT) == 0) {
++			ubc_upl_abort_range(ap->a_pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
++			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
++		}
++		return EIO;
++	}
++	lck_mtx_lock(&mockfs_mnt->mockfs_mnt_mtx);
++	if ((uint64_t)ap->a_f_offset < fsnode->size) {
++		uint64_t avail = fsnode->size - (uint64_t)ap->a_f_offset;
++		size_t copy_len = avail < ap->a_size ? (size_t)avail : ap->a_size;
++		uint64_t end = (uint64_t)ap->a_f_offset + copy_len;
++		uint64_t capacity = (end + 4095ULL) & ~4095ULL;
++		if (capacity > fsnode->volatile_capacity) {
++			if (capacity > 64ULL * 1024 * 1024 - mockfs_mnt->mockfs_volatile_bytes) {
++				error = ENOSPC;
++			} else {
++				void *replacement = kalloc_data(capacity, Z_WAITOK | Z_ZERO);
++				if (!replacement) {
++					error = ENOMEM;
++				} else {
++					if (fsnode->volatile_data && fsnode->size) {
++						memcpy(replacement, fsnode->volatile_data,
++						    fsnode->size < fsnode->volatile_capacity ? fsnode->size : fsnode->volatile_capacity);
++					}
++					if (fsnode->volatile_data) {
++						kfree_data(fsnode->volatile_data, fsnode->volatile_capacity);
++					}
++					mockfs_mnt->mockfs_volatile_bytes += capacity - fsnode->volatile_capacity;
++					fsnode->volatile_data = replacement;
++					fsnode->volatile_capacity = capacity;
++				}
++			}
++		}
++		if (!error && fsnode->volatile_data != NULL && copy_len > 0) {
++			memcpy((char *)fsnode->volatile_data + ap->a_f_offset,
++			    (const char *)(ioaddr + ap->a_pl_offset), copy_len);
++		}
++	}
++	lck_mtx_unlock(&mockfs_mnt->mockfs_mnt_mtx);
++	(void)ubc_upl_unmap(ap->a_pl);
++	if ((ap->a_flags & UPL_NOCOMMIT) == 0) {
++		if (!error) {
++			ubc_upl_commit_range(ap->a_pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
++			    UPL_COMMIT_FREE_ON_EMPTY);
++		} else {
++			ubc_upl_abort_range(ap->a_pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
++			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
++		}
++	}
++	return error;
++}
++
++static int
++mockfs_ioctl(struct vnop_ioctl_args *ap)
++{
++	switch (ap->a_command) {
++	case F_FULLFSYNC:
++	case F_BARRIERFSYNC:
++	case F_CHKCLEAN:
++		return 0;
++	default:
++		return ENOTTY;
++	}
++}
++
++static int
++mockfs_pathconf(struct vnop_pathconf_args *ap)
++{
++	switch (ap->a_name) {
++	case _PC_LINK_MAX:
++		*ap->a_retval = 1;
++		return 0;
++	case _PC_NAME_MAX:
++		*ap->a_retval = 87;
++		return 0;
++	case _PC_PATH_MAX:
++		*ap->a_retval = 1024;
++		return 0;
++	case _PC_CHOWN_RESTRICTED:
++		*ap->a_retval = 1;
++		return 0;
++	case _PC_NO_TRUNC:
++		*ap->a_retval = 1;
++		return 0;
++	case _PC_CASE_SENSITIVE:
++		*ap->a_retval = 1;
++		return 0;
++	case _PC_CASE_PRESERVING:
++		*ap->a_retval = 1;
++		return 0;
++	case _PC_FILESIZEBITS:
++		*ap->a_retval = 32;
++		return 0;
++	default:
++		return EINVAL;
++	}
++}
++
+ int(**mockfs_vnodeop_p)(void *);
+ const struct vnodeopv_entry_desc mockfs_vnodeop_entries[] = {
+ 	{ .opve_op = &vnop_default_desc, .opve_impl = (VOPFUNC) vn_default_error }, /* default */
+@@ -799,7 +955,7 @@
+ 	{ .opve_op = &vnop_setattr_desc, .opve_impl = (VOPFUNC) mockfs_setattr }, /* setattr */
+ 	{ .opve_op = &vnop_read_desc, .opve_impl = (VOPFUNC) mockfs_read }, /* read */
+ 	{ .opve_op = &vnop_write_desc, .opve_impl = (VOPFUNC) mockfs_write }, /* write */
+-	{ .opve_op = &vnop_ioctl_desc, .opve_impl = (VOPFUNC) err_ioctl }, /* ioctl */
++	{ .opve_op = &vnop_ioctl_desc, .opve_impl = (VOPFUNC) mockfs_ioctl }, /* ioctl */
+ 	{ .opve_op = &vnop_select_desc, .opve_impl = (VOPFUNC) err_select }, /* select */
+ 	{ .opve_op = &vnop_mmap_desc, .opve_impl = (VOPFUNC) mockfs_mmap }, /* mmap */
+ 	{ .opve_op = &vnop_fsync_desc, .opve_impl = (VOPFUNC) nop_fsync }, /* fsync */
+@@ -814,11 +970,11 @@
+ 	{ .opve_op = &vnop_inactive_desc, .opve_impl = (VOPFUNC) err_inactive }, /* inactive */
+ 	{ .opve_op = &vnop_reclaim_desc, .opve_impl = (VOPFUNC) mockfs_reclaim }, /* reclaim */
+ 	{ .opve_op = &vnop_strategy_desc, .opve_impl = (VOPFUNC) mockfs_strategy }, /* strategy */
+-	{ .opve_op = &vnop_pathconf_desc, .opve_impl = (VOPFUNC) err_pathconf }, /* pathconf */
+-	{ .opve_op = &vnop_advlock_desc, .opve_impl = (VOPFUNC) err_advlock }, /* advlock */
++	{ .opve_op = &vnop_pathconf_desc, .opve_impl = (VOPFUNC) mockfs_pathconf }, /* pathconf */
++	{ .opve_op = &vnop_advlock_desc, .opve_impl = (VOPFUNC) lf_advlock }, /* advlock */
+ 	{ .opve_op = &vnop_bwrite_desc, .opve_impl = (VOPFUNC) err_bwrite }, /* bwrite */
+ 	{ .opve_op = &vnop_pagein_desc, .opve_impl = (VOPFUNC) mockfs_pagein }, /* pagein */
+-	{ .opve_op = &vnop_pageout_desc, .opve_impl = (VOPFUNC) err_pageout }, /* pageout */
++	{ .opve_op = &vnop_pageout_desc, .opve_impl = (VOPFUNC) mockfs_pageout }, /* pageout */
+ 	{ .opve_op = &vnop_copyfile_desc, .opve_impl = (VOPFUNC) err_copyfile }, /* copyfile */
+ 	{ .opve_op = &vnop_blktooff_desc, .opve_impl = (VOPFUNC) err_blktooff }, /* blktooff */
+ 	{ .opve_op = &vnop_offtoblk_desc, .opve_impl = (VOPFUNC) err_offtoblk }, /* offtoblk */
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -288,43 +288,60 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V193 CMTRAP", 193, 0);
++    g104_progress_cell("V194 SQLITE", 194, 0);
++    g104_progress_cell("IOSURF/HID",
++        (__atomic_load_n(&g188_iosurface_reg, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.iohid_reg, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
++    g104_progress_cell("FB REG/OPN",
++        (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 2);
++    g104_progress_cell("FB CALL/SW",
++        (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 3);
++    g104_progress_cell("FB SELS LO", __atomic_load_n(&g189_fb.fb_sels_lo, __ATOMIC_ACQUIRE), 4);
++    g104_progress_cell("FB SELS HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("FB LAST", __atomic_load_n(&g189_fb.fb_last, __ATOMIC_ACQUIRE), 6);
+     {
+-        uint64_t cnt = __atomic_load_n(&g193_cm.trap_cnt, __ATOMIC_ACQUIRE);
+-        uint32_t pid = __atomic_load_n(&g193_cm.trap_pid, __ATOMIC_RELAXED);
+-        uint32_t src = __atomic_load_n(&g193_cm.msg_src, __ATOMIC_RELAXED);
+-        g104_progress_cell("CM CNT/PID", (cnt << 32) | ((uint64_t)(pid & 0xffffU) << 16) | (src & 0xffffU), 1);
++        uint64_t b_ex = __atomic_load_n(&g188_bb.bb_exec_n, __ATOMIC_ACQUIRE);
++        uint64_t b_xt = __atomic_load_n(&g188_bb.bb_exit_n, __ATOMIC_ACQUIRE);
++        uint64_t b_pd = __atomic_load_n(&g188_bb.bb_pid, __ATOMIC_RELAXED);
++        uint64_t b_rv = __atomic_load_n(&g188_bb.bb_last_rv, __ATOMIC_RELAXED);
++        g104_progress_cell("BB ST",
++            ((b_ex & 0xffffULL) << 48) | ((b_xt & 0xffffULL) << 32) |
++            ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 7);
+     }
+-    g104_progress_cell("CM PC", __atomic_load_n(&g193_cm.trap_pc, __ATOMIC_ACQUIRE), 2);
+-    g104_progress_cell("CM ESR", __atomic_load_n(&g193_cm.trap_esr, __ATOMIC_ACQUIRE), 3);
+-    g104_progress_cell("CM LR0", __atomic_load_n(&g193_cm.trap_lr[0], __ATOMIC_ACQUIRE), 4);
+-    g104_progress_cell("CM LR1", __atomic_load_n(&g193_cm.trap_lr[1], __ATOMIC_ACQUIRE), 5);
+-    g104_progress_cell("CM LR2", __atomic_load_n(&g193_cm.trap_lr[2], __ATOMIC_ACQUIRE), 6);
+-    g104_progress_cell("CM LR3", __atomic_load_n(&g193_cm.trap_lr[3], __ATOMIC_ACQUIRE), 7);
+-    /* Cells 8..13: 198 chars of ContainerManagerCommon / libxpc / libdispatch / CF gCRAnnotations.message */
+-    for (unsigned j = 0; j < 6U; j++) {
++    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 8);
++    {
++        extern volatile uint64_t g185_vfs_ops;
++        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 9);
++    }
++    g188_render_slice("E1:", g188_bb.exec_list, 0, 10);
++    g188_render_slice("E2:", g188_bb.exec_list, 30, 11);
++    g188_render_slice("B1:", g187_st.bad_list, 0, 12);
++    g188_render_slice("B2:", g187_st.bad_list, 30, 13);
++    g104_progress_cell("CM TRAPCNT", __atomic_load_n(&g193_cm.trap_cnt, __ATOMIC_ACQUIRE), 14);
++    g104_progress_cell("CM PC", __atomic_load_n(&g193_cm.trap_pc, __ATOMIC_ACQUIRE), 15);
++    for (unsigned j = 0; j < 2U; j++) {
+         char line[34];
+         unsigned k = 0;
+         for (; k < 33U; k++) {
+-            char c = __atomic_load_n(&g193_cm.cm_msg[j * 33U + k], __ATOMIC_RELAXED);
++            char c = __atomic_load_n(&g191_nse.cf_msg[j * 33U + k], __ATOMIC_RELAXED);
+             if (!c) break;
+             line[k] = (c >= 32 && c <= 126) ? c : ' ';
+         }
+-        if (k == 0 && j == 0) { line[0] = '('; line[1] = 'n'; line[2] = 'o'; line[3] = ' '; line[4] = 'c'; line[5] = 'm'; line[6] = ')'; k = 7; }
++        if (k == 0 && j == 0) { line[0] = '('; line[1] = 'n'; line[2] = 'o'; line[3] = ' '; line[4] = 'b'; line[5] = 'b'; line[6] = ' '; line[7] = 'e'; line[8] = 'x'; line[9] = 'c'; line[10] = ')'; k = 11; }
+         line[k] = 0;
+         if (!os_atomic_load(&g104_fault_claim, acquire)) {
+-            g0345d_batch_cell(line, 8U + j);
++            g0345d_batch_cell(line, 16U + j);
+         }
+     }
+-    g104_progress_cell("CM SRSLIDE", __atomic_load_n(&g193_cm.trap_sr_slide, __ATOMIC_ACQUIRE), 14);
+-    g104_progress_cell("CM X0", __atomic_load_n(&g193_cm.trap_x0, __ATOMIC_ACQUIRE), 15);
+     {
+-        extern volatile uint64_t g185_vfs_ops;
+-        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 16);
++        uint64_t tcnt = __atomic_load_n(&g187_st.trap_cnt, __ATOMIC_ACQUIRE);
++        uint32_t tpid = __atomic_load_n(&g187_st.trap_pid, __ATOMIC_RELAXED);
++        uint64_t tesr = __atomic_load_n(&g187_st.trap_esr, __ATOMIC_RELAXED);
++        g104_progress_cell("TRAP CNT", (tcnt << 32) | ((uint64_t)(tpid & 0xffffU) << 16) | (tesr & 0xffffULL), 18);
+     }
+-    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 17);
+-    g188_render_slice("B1:", g187_st.bad_list, 0, 18);
+-    g188_render_slice("B2:", g187_st.bad_list, 30, 19);
++    g104_progress_cell("TRAP PC", __atomic_load_n(&g187_st.trap_pc, __ATOMIC_ACQUIRE), 19);
+     g104_progress_cell("IRQ N", g103.irq_n, 26);
+     g104_progress_cell("IRQ IAR", g103.iar, 27);
+     g104_progress_cell("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V193 CMTRAP", 0);
++		g0345d_batch_cell("G0345D XNU V194 SQLITE", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

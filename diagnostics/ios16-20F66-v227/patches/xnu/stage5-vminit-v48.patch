@@ -1,0 +1,109 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1178,8 +1178,12 @@
+ 	int                     exec = (imgp->ip_flags & IMGPF_EXEC);
+ 	os_reason_t             exec_failure_reason = OS_REASON_NULL;
+ 	boolean_t               reslide = FALSE;
+ 	char *                  userspace_coredump_name = NULL;
++	/* V48 progress marker: entered the PID 1 Mach-O activator. */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(1U, 0);
++	}
+ 
+ 	/*
+ 	 * make sure it's a Mach-O 1.0 or Mach-O 2.0 binary; the difference
+ 	 * is a reserved field on the end, so for the most part, we can
+@@ -1314,11 +1318,14 @@
+ 
+ 	/*
+ 	 * Actually load the image file we previously decided to load.
+ 	 */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(2U, 0);
++	}
+ 	lret = load_machfile(imgp, mach_header, thread, &map, &load_result);
+ 	if (p->p_pid == 1) {
+-		g0345d_userland_stage(3U, (uint64_t)(int64_t)lret);
++		g0345d_userland_stage(8U, (uint64_t)(int64_t)lret);
+ 	}
+ 	if (lret != LOAD_SUCCESS) {
+ 		error = load_return_to_errno(lret);
+ 
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -3038,8 +3038,12 @@
+ 		load_result_t           __myresult;
+ 		struct macho_data       __macho_data;
+ 	} *dyld_data;
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(3U, 0);
++	}
++
+ 	if (lcp->cmdsize < sizeof(*lcp) || lcp->name.offset >= lcp->cmdsize) {
+ 		return LOAD_BADMACHO;
+ 	}
+ 
+@@ -3103,12 +3107,15 @@
+ 	{
+ 		cputype = (cputype & CPU_ARCH_MASK) | (cpu_type() & ~CPU_ARCH_MASK);
+ 	}
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(4U, 0);
++	}
+ 	ret = get_macho_vnode(name, cputype, header,
+ 	    &file_offset, &macho_size, macho_data, &vp, imgp);
+ 	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
+-		g0345d_userland_stage(1U, (uint64_t)(int64_t)ret);
++		g0345d_userland_stage(5U, (uint64_t)(int64_t)ret);
+ 	}
+ 	if (ret) {
+ 		goto novp_out;
+ 	}
+@@ -3116,12 +3123,15 @@
+ 	*myresult = load_result_null;
+ 	myresult->is_64bit_addr = result->is_64bit_addr;
+ 	myresult->is_64bit_data = result->is_64bit_data;
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(6U, 0);
++	}
+ 	ret = parse_machfile(vp, map, thread, header, file_offset,
+ 	    macho_size, depth, slide, 0, myresult, result, imgp);
+ 	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
+-		g0345d_userland_stage(2U, (uint64_t)(int64_t)ret);
++		g0345d_userland_stage(7U, (uint64_t)(int64_t)ret);
+ 	}
+ 
+ 	if (ret == LOAD_SUCCESS) {
+ 		if (result->threadstate) {
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1862,19 +1862,20 @@
+         g0345d_gic_value("EXEC HDR", second, 17);
+     }
+ }
+ 
+-/* V47: PID 1 loader boundaries. Cells 30..32 are reserved for dyld lookup,
+- * dyld parse and the aggregate main Mach-O load result. These observations
+- * do not claim map commit or first EL0 execution. */
++/* V48: keep the latest PID 1 loader step in the stable, visible cell 16.
++ * The high word is a step ID; the low word is the raw return value. */
+ void g0345d_userland_stage(unsigned int, uint64_t);
+ __attribute__((noinline)) void
+ g0345d_userland_stage(unsigned int stage, uint64_t value)
+ {
+-	if (stage == 1U) {
++	uint64_t encoded = ((uint64_t)stage << 32) | (value & 0xffffffffULL);
++	g0345d_gic_value("EXEC STEP", encoded, 16);
++	if (stage == 5U) {
+ 		g0345d_gic_value("DYLD LOOKUP", value, 30);
+-	} else if (stage == 2U) {
++	} else if (stage == 7U) {
+ 		g0345d_gic_value("DYLD PARSE", value, 31);
+-	} else if (stage == 3U) {
++	} else if (stage == 8U) {
+ 		g0345d_gic_value("MACH LOAD", value, 32);
+ 	}
+ }

@@ -38,7 +38,7 @@ evidence = [{ kind = "source", reference = "docs/firmware-dependency.md", result
 id = "cpu"
 status = "implemented"
 components = ["ArmCpu", "ArmDTPlatform"]
-paths = ["dts/g0345d.dts", "patches/xnu/zzz-g0245d-v125-disable-apple-regs.patch", "patches/xnu/zzz-g0245d-v130-rtclock-marks.patch", "diagnostics/ios16-20F66/*", "diagnostics/ios16-20F66-v160/*"]
+paths = ["dts/g0345d.dts", "patches/xnu/zzz-g0245d-v125-disable-apple-regs.patch", "patches/xnu/zzz-g0245d-v130-rtclock-marks.patch", "diagnostics/ios16-20F66/*", "diagnostics/ios16-20F66-v160/*", "diagnostics/ios16-20F66-v227/*"]
 inputs = ["Four Kryo CPUs; shared affinities, GIC ranges, timer inputs and interrupt descriptions from the pinned msm8996.dtsi.", "ARMv8.0 boot-CPU target; secondary CPUs and PAN must remain disabled."]
 configuration = ["CONFIG_XNU_ARM_DT_PLATFORM=y and CONFIG_XNU_ARMCPU=y; CONFIG_XNU_ARMCPU_SECONDARY and CONFIG_XNU_NATIVE_PAN are unset.", "The device DTS explicitly disables cpu1, cpu2 and cpu3."]
 procedure = ["Review the pinned SoC DTS and resolved CPU/GIC/timer inputs together with the device overrides.", "Keep boot-CPU diagnostics stable; qualify interrupt delivery, timer behavior and GIC 3-cell specifiers before proposing SMP."]

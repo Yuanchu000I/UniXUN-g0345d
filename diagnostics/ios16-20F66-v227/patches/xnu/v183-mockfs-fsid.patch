@@ -1,0 +1,48 @@
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -136,6 +136,7 @@
+ 		    (const uint8_t *)buf_dataptr(header_buf), metadata_bytes, bytes);
+ 		if (header_buf) { buf_brelse(header_buf); header_buf = NULL; }
+ 		if (rvalue) goto done;
++		vfs_getnewfsid(mp);
+ 		mnt->mockfs_root = root_fsnode;
+ 		return 0;
+ 	}
+@@ -162,6 +163,7 @@
+ 	if ((rvalue = mockfs_fsnode_adopt(root_fsnode, dev_fsnode))) goto done;
+ 	if ((rvalue = mockfs_fsnode_adopt(root_fsnode, file_fsnode))) goto done;
+ 	if (test_image && (rvalue = mockfs_fsnode_adopt(root_fsnode, test_fsnode))) goto done;
++	vfs_getnewfsid(mp);
+ 	mnt->mockfs_root = root_fsnode;
+ 	return 0;
+ 
+@@ -276,6 +278,7 @@
+ 	VFSATTR_RETURN(attributes, f_objcount, nodes);
+ 	VFSATTR_RETURN(attributes, f_maxobjcount, nodes);
+ 	VFSATTR_RETURN(attributes, f_fssubtype, 0);
++	VFSATTR_RETURN(attributes, f_fsid, mp->mnt_vfsstat.f_fsid);
+ 	return 0;
+ }
+ 
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -99,7 +99,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V182 PMGR", 182, 0);
++    g104_progress_cell("V183 FSID", 183, 0);
+     g104_progress_cell("SEQ", g103.seq, 1);
+     g104_progress_cell("USER PC", g103.user_pc, 2);
+     g104_progress_cell("USER LR", g103.user_lr, 3);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V182 PMGR", 0);
++		g0345d_batch_cell("G0345D XNU V183 FSID", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

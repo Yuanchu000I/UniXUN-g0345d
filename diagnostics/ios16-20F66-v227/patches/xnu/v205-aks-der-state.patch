@@ -1,0 +1,142 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -283,11 +283,22 @@
+                 return kIOReturnSuccess;
+             }
+             return kIOReturnBadArgument;
+-        case 17: /* aks_get_device_state: empty valid DER SEQUENCE */
+-        case 31: /* aks_get_configuration: empty valid DER SEQUENCE */
++        case 17: /* aks_get_device_state: DER SET { ss:0 (unlocked), sls:6 (no_pin|been_unlocked) } */
++        case 18: /* aks_get_extended_device_state */
++            if (args->structureOutput && args->structureOutputSize >= 21) {
++                static const uint8_t der_state[21] = {
++                    0x31, 0x13,
++                    0x30, 0x07, 0x0c, 0x02, 's', 's', 0x02, 0x01, 0x00,
++                    0x30, 0x08, 0x0c, 0x03, 's', 'l', 's', 0x02, 0x01, 0x06
++                };
++                memcpy(args->structureOutput, der_state, sizeof(der_state));
++                args->structureOutputSize = sizeof(der_state);
++            }
++            return kIOReturnSuccess;
++        case 31: /* aks_get_configuration: empty valid DER SET */
+             if (args->structureOutput && args->structureOutputSize >= 2) {
+                 uint8_t *p = (uint8_t *)args->structureOutput;
+-                p[0] = 0x30;
++                p[0] = 0x31;
+                 p[1] = 0x00;
+                 args->structureOutputSize = 2;
+             }
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V204 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V205 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -360,25 +360,21 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V204 AKSWS", 204, 0);
+-    g104_progress_cell("IOSURF/HID",
+-        (__atomic_load_n(&g188_iosurface_reg, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.iohid_reg, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
++    g104_progress_cell("V205 AKSDER", 205, 0);
+     g104_progress_cell("AKS REG/OP",
+         (__atomic_load_n(&g204_aks.aks_reg, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g204_aks.aks_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 2);
++        (__atomic_load_n(&g204_aks.aks_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+     g104_progress_cell("AKS CAL/SL",
+         (__atomic_load_n(&g204_aks.aks_calls, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g204_aks.aks_sels_lo, __ATOMIC_ACQUIRE) & 0xffffffffULL), 3);
++        (__atomic_load_n(&g204_aks.aks_sels_lo, __ATOMIC_ACQUIRE) & 0xffffffffULL), 2);
+     g104_progress_cell("FB REG/OPN",
+         (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 4);
++        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 3);
+     g104_progress_cell("FB CALL/SW",
+         (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 5);
+-    g104_progress_cell("FB SELS LO", __atomic_load_n(&g189_fb.fb_sels_lo, __ATOMIC_ACQUIRE), 6);
+-    g104_progress_cell("FB SELS HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 7);
+-    g104_progress_cell("FB LAST", __atomic_load_n(&g189_fb.fb_last, __ATOMIC_ACQUIRE), 8);
++        (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 4);
++    g104_progress_cell("FB SELS LO", __atomic_load_n(&g189_fb.fb_sels_lo, __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("FB SELS HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 6);
+     {
+         uint64_t c_ex = __atomic_load_n(&g197_cm.cm_exec_n, __ATOMIC_ACQUIRE);
+         uint64_t c_xt = __atomic_load_n(&g197_cm.cm_exit_n, __ATOMIC_ACQUIRE);
+@@ -386,11 +382,14 @@
+         uint64_t c_rv = __atomic_load_n(&g197_cm.cm_last_rv, __ATOMIC_RELAXED);
+         g104_progress_cell("CM ST",
+             ((c_ex & 0xffffULL) << 48) | ((c_xt & 0xffffULL) << 32) |
+-            ((c_pd & 0xffffULL) << 16) | (c_rv & 0xffffULL), 9);
++            ((c_pd & 0xffffULL) << 16) | (c_rv & 0xffffULL), 7);
+     }
+     g104_progress_cell("CM SND/RPL",
+         (__atomic_load_n(&g202_xpc.cm_sends, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g202_xpc.cm_replies, __ATOMIC_ACQUIRE) & 0xffffffffULL), 10);
++        (__atomic_load_n(&g202_xpc.cm_replies, __ATOMIC_ACQUIRE) & 0xffffffffULL), 8);
++    g104_progress_cell("CM RCV E/D",
++        (__atomic_load_n(&g203_ipc.cm_rcv_enter, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g203_ipc.cm_rcv_done, __ATOMIC_ACQUIRE) & 0xffffffffULL), 9);
+     {
+         uint64_t b_ex = __atomic_load_n(&g188_bb.bb_exec_n, __ATOMIC_ACQUIRE);
+         uint64_t b_xt = __atomic_load_n(&g188_bb.bb_exit_n, __ATOMIC_ACQUIRE);
+@@ -398,15 +397,34 @@
+         uint64_t b_rv = __atomic_load_n(&g188_bb.bb_last_rv, __ATOMIC_RELAXED);
+         g104_progress_cell("BB ST",
+             ((b_ex & 0xffffULL) << 48) | ((b_xt & 0xffffULL) << 32) |
+-            ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 11);
++            ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 10);
+     }
+-    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 12);
++    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 11);
+     {
+         extern volatile uint64_t g185_vfs_ops;
+-        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 13);
++        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 12);
++    }
++    g104_progress_cell("CM ERRVAL", __atomic_load_n(&g202_xpc.reply_err_val, __ATOMIC_ACQUIRE), 13);
++    /* Cells 14..15: CM last send ASCII */
++    for (unsigned j = 0; j < 2U; j++) {
++        char line[34];
++        unsigned k = 0;
++        const char *src = g203_ipc.cm_last_str;
++        unsigned base = j * 33U;
++        for (; k < 33U && (base + k) < 135U; k++) {
++            char c = src[base + k];
++            if (!c) break;
++            line[k] = (c >= 32 && c <= 126) ? c : ' ';
++        }
++        if (k == 0 && j == 0) {
++            line[0] = '('; line[1] = 'n'; line[2] = 'o'; line[3] = ' ';
++            line[4] = 'c'; line[5] = 'm'; line[6] = ')'; k = 7;
++        }
++        line[k] = 0;
++        if (!os_atomic_load(&g104_fault_claim, acquire)) {
++            g0345d_batch_cell(line, 14U + j);
++        }
+     }
+-    g188_render_slice("E1:", g188_bb.exec_list, 0, 14);
+-    g188_render_slice("E2:", g188_bb.exec_list, 30, 15);
+     g188_render_slice("B1:", g187_st.bad_list, 0, 16);
+     g188_render_slice("B2:", g187_st.bad_list, 30, 17);
+     if (__atomic_load_n(&g191_nse.cf_msg[42], __ATOMIC_RELAXED) != 0) {
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V204 AKSWS", 0);
++		g0345d_batch_cell("G0345D XNU V205 AKSDER", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

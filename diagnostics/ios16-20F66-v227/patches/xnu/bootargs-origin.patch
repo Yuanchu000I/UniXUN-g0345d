@@ -1,0 +1,70 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -517,6 +517,8 @@
+ #define XCALL_ACK_TIMEOUT_NS ((uint64_t) 6000000000)
+ uint64_t xcall_ack_timeout_abstime;
+ 
++/* Source VA in the retained loader prefix, not the in-kernel copy. */
++SECURITY_READ_ONLY_LATE(const boot_args *) g0345d_loader_boot_args;
+ boot_args const_boot_args __attribute__((section("__DATA, __const")));
+ boot_args      *BootArgs __attribute__((section("__DATA, __const")));
+ 
+@@ -776,6 +778,7 @@
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
++	g0345d_loader_boot_args = args;
+ 	const_boot_args = *args;
+ 	BootArgs = args = &const_boot_args;
+ 
+@@ -1958,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V164 MD0", 0);
++		g0345d_batch_cell("G0345D XNU V165 MD0", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -236,6 +236,9 @@
+ mdev_cpg_boot_backing(uintptr_t address, uint64_t bytes)
+ {
+ #if defined(__arm64__)
++    extern const boot_args *g0345d_loader_boot_args;
++    const boot_args *loader_args = g0345d_loader_boot_args;
++    /* Read values from XNU's copy. Validate the original loader allocation. */
+     const boot_args *args = (const boot_args *)PE_state.bootArgs;
+     DTEntry entry = NULL;
+     const void *property = NULL;
+@@ -243,7 +246,7 @@
+     uint64_t physical, stored, args_pa, tree_pa;
+     ppnum_t args_page, tree_page;
+     g0345d_gic_value("CPG DT", 1, 5);
+-    if (!PE_state.initialized || !args || args->Version != 2 || args->Revision != 2 ||
++    if (!PE_state.initialized || !loader_args || !args || args->Version != 2 || args->Revision != 2 ||
+         !PE_state.deviceTreeHead || !PE_state.deviceTreeSize ||
+         PE_state.deviceTreeSize != args->deviceTreeLength ||
+         SecureDTLookupEntry(NULL, "/chosen/memory-map", &entry) != kSuccess ||
+@@ -255,17 +258,17 @@
+     g0345d_gic_value("CPG SIZE", 1, 5);
+     if (stored != bytes) return EINVAL;
+     g0345d_gic_value("CPG ARGS PAGE", 1, 5);
+-    args_page = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)args);
++    args_page = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)loader_args);
+     tree_page = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)PE_state.deviceTreeHead);
+     if (!args_page || !tree_page) return EINVAL;
+-    args_pa = ((uint64_t)args_page << 12) | ((uintptr_t)args & 4095);
++    args_pa = ((uint64_t)args_page << 12) | ((uintptr_t)loader_args & 4095);
+     tree_pa = ((uint64_t)tree_page << 12) | ((uintptr_t)PE_state.deviceTreeHead & 4095);
+     g0345d_gic_value("CPG RANGE", 1, 5);
+     if (!n4k_cpg_boot_range_valid(physical, stored, args->physBase, args->memSize,
+         args->topOfKernelData, arm_vm_kernelcache_phys_end,
+         args_pa, sizeof(*args), tree_pa, PE_state.deviceTreeSize)) return EINVAL;
+     g0345d_gic_value("CPG MAP ARGS", 1, 5);
+-    if (!mdev_cpg_mapping_matches((uintptr_t)args, args_pa, sizeof(*args))) return EINVAL;
++    if (!mdev_cpg_mapping_matches((uintptr_t)loader_args, args_pa, sizeof(*args))) return EINVAL;
+     g0345d_gic_value("CPG MAP TREE", 1, 5);
+     if (!mdev_cpg_mapping_matches((uintptr_t)PE_state.deviceTreeHead, tree_pa, PE_state.deviceTreeSize)) return EINVAL;
+     g0345d_gic_value("CPG MAP DATA", 1, 5);

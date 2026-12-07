@@ -1,0 +1,103 @@
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -42,6 +42,57 @@
+ #endif  /* CONFIG_DTRACE */
+ 
+ #if defined(__arm64__) && defined(MSM8996)
++#include <sys/fcntl.h>
++/* PID 1 only. Record the cache file identity and native syscall result;
++ * never change the arguments, return value, or signature checks. */
++uint64_t g167_cache_io[9];
++static uint32_t g167_fd[256];
++static void
++g167_note(unsigned slot, unsigned member, unsigned error, unsigned detail)
++{
++    uint64_t v = ((uint64_t)member << 48) | ((uint64_t)(error & 0xffff) << 32) | detail;
++    __atomic_store_n(&g167_cache_io[slot],v,__ATOMIC_RELAXED);
++    if (error && slot >= 1 && slot <= 6 && member != 0xfffeU) {
++        uint64_t zero=0;
++        uint64_t fail=((uint64_t)(slot+1)<<56) | (v & 0x00ffffffffffffffULL);
++        (void)__atomic_compare_exchange_n(&g167_cache_io[7],&zero,fail,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
++    }
++}
++static void
++g167_cache_syscall(unsigned code, const uint64_t *a, int error, unsigned result)
++{
++    unsigned fd=(unsigned)a[0], m;
++    if (code == SYS_open || code == SYS_open_nocancel || code == SYS_openat || code == SYS_openat_nocancel) {
++        char path[256]; size_t n;
++        if (!error && result < 256) __atomic_store_n(&g167_fd[result],0,__ATOMIC_RELAXED);
++        if (copyinstr((user_addr_t)a[(code==SYS_openat || code==SYS_openat_nocancel)],path,sizeof(path),&n) || n<2) return;
++        while (n>2 && path[n-2]=='/') path[--n-1]=0;
++        const char *leaf=strrchr(path,'/'); leaf=leaf?leaf+1:path;
++        if (!strcmp(leaf,"com.apple.dyld")) { g167_note(0,1,error,result); return; }
++        const char prefix[]="dyld_shared_cache_arm64";
++        if (strncmp(leaf,prefix,sizeof(prefix)-1)) return;
++        const char *suffix=leaf+sizeof(prefix)-1;
++        if (!*suffix) m=1;
++        else if (suffix[0]=='.' && suffix[1]>='0' && suffix[1]<='9' && suffix[2]>='0' && suffix[2]<='9')
++            m=2+(unsigned)(suffix[1]-'0')*10+(unsigned)(suffix[2]-'0');
++        else m=0xfffeU;
++        g167_note(1,m,error,result);
++        if (!error && result<256) __atomic_store_n(&g167_fd[result],m,__ATOMIC_RELAXED);
++        return;
++    }
++    if (code==SYS_mmap) fd=(unsigned)a[4];
++    if (fd>=256 || !(m=__atomic_load_n(&g167_fd[fd],__ATOMIC_RELAXED))) return;
++    if (code==SYS_close || code==SYS_close_nocancel) {
++        if (!error) __atomic_store_n(&g167_fd[fd],0,__ATOMIC_RELAXED);
++    } else if (code==SYS_fstat64) g167_note(2,m,error,result);
++    else if (code==SYS_pread || code==SYS_pread_nocancel) {
++        g167_note(3,m,error,result);
++        if (!error && result!=a[2]) g167_note(8,m,0,result);
++    } else if (code==SYS_fcntl || code==SYS_fcntl_nocancel) {
++        if (a[1]==F_ADDFILESIGS_RETURN) g167_note(4,m,error,(unsigned)a[1]);
++    } else if (code==SYS_mmap) g167_note(5,m,error,(unsigned)a[1]);
++}
++
+ uint64_t g166_cache_result[2];
+ extern void g0345d_progress_bsd(arm_saved_state_t *, uint64_t, int, uint32_t);
+ #endif
+@@ -188,6 +239,9 @@
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++#if defined(__arm64__) && defined(MSM8996)
++	if (pid == 1 && is_saved_state64(state)) g167_cache_syscall(code,(const uint64_t *)uthread->uu_arg,error,(unsigned)uthread->uu_rval[0]);
++#endif
+ 
+ #if CONFIG_MACF
+ skip_syscall:
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1815,7 +1815,7 @@
+ g166_dyld_report(os_reason_t reason)
+ {
+     if (!reason || reason->osr_namespace != OS_REASON_DYLD) return;
+-    g0345d_batch_cell("V166 DYLD EXIT",0);
++    g0345d_batch_cell("V167 CACHE IO",0);
+     g0345d_gic_value("DYLD CODE",reason->osr_code,1);
+     g0345d_gic_value("CACHE CHECK",__atomic_load_n(&g166_cache_result[0],__ATOMIC_RELAXED),2);
+     g0345d_gic_value("CACHE MAP",__atomic_load_n(&g166_cache_result[1],__ATOMIC_RELAXED),3);
+@@ -1839,6 +1839,10 @@
+     size_t next = actual-consumed < 66 ? actual-consumed : 66;
+     g166_text(p+consumed,next,26,2);
+     g166_text(p+consumed+next,actual-consumed-next,35,5);
++    extern uint64_t g167_cache_io[9];
++    static const char *const names[]={"CACHE DIR","MEMBER OPEN","MEMBER STAT","MEMBER PREAD","MEMBER SIG","MEMBER MMAP","","FIRST FAILURE","SHORT READ"};
++    static const unsigned cells[]={4,5,8,9,12,13,0,35,36};
++    for (unsigned i=0;i<9;i++) if (i!=6) g0345d_gic_value(names[i],__atomic_load_n(&g167_cache_io[i],__ATOMIC_RELAXED),cells[i]);
+ }
+ #endif
+ 
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V166 DYLD", 0);
++		g0345d_batch_cell("G0345D XNU V167 CACHE", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

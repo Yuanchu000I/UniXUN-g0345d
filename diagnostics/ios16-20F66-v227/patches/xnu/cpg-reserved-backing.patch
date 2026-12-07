@@ -1,0 +1,216 @@
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -94,6 +94,13 @@
+ #include <kern/kalloc.h>
+ #include <kern/locks.h>
+ #include "n4k_cpg.h"
++#include "n4k_cpg_reservation.h"
++#if defined(__arm64__)
++#include <pexpert/pexpert.h>
++#include <pexpert/boot.h>
++#include <pexpert/device_tree.h>
++extern vm_offset_t arm_vm_kernelcache_phys_end;
++#endif
+ #include <os/atomic_private.h>
+ 
+ #include <vm/pmap.h>
+@@ -187,18 +194,78 @@
+ 
+ /* Independent-block read service for virtual RAMDisks only.
+  * mdBase/mdSize always retain STORED backing bytes for reservation/overlap.
+- * Mockfs's existing 32MiB mount gate is intentionally not changed here.
++ * Large inputs require the exact retained boot RAMDisk and mapped pages.
+  */
+ struct mdev_cpg {
+     uintptr_t base;
+     uint64_t bytes;
+     uint8_t *metadata;
+     uint32_t metadata_bytes;
++    int boot_backing_verified;
+     lck_mtx_t lock;
+     struct n4k_cpg core;
+ };
+ static LCK_GRP_DECLARE(mdev_cpg_grp, "mdev-compressed-read");
+ 
++/* Validate every mapped page, including the first/last partial page. The
++ * decoder requires one contiguous virtual view of the retained physical CPG.
++ */
++static int
++mdev_cpg_mapping_matches(uintptr_t address, uint64_t physical, uint64_t bytes)
++{
++    if (!address || !bytes || bytes > UINTPTR_MAX - address ||
++        bytes > UINT64_MAX - physical || ((address ^ physical) & 4095)) return 0;
++    while (bytes) {
++        uint64_t take = 4096 - (address & 4095);
++        ppnum_t page = pmap_find_phys(kernel_pmap, (addr64_t)address);
++        if (!page || (uint64_t)page != (physical >> 12)) return 0;
++        if (take > bytes) take = bytes;
++        address += (uintptr_t)take;
++        physical += take;
++        bytes -= take;
++    }
++    return 1;
++}
++
++static int
++mdev_cpg_boot_backing(uintptr_t address, uint64_t bytes)
++{
++#if defined(__arm64__)
++    const boot_args *args = (const boot_args *)PE_state.bootArgs;
++    DTEntry entry = NULL;
++    const void *property = NULL;
++    unsigned int length = 0;
++    uint64_t physical, stored, args_pa, tree_pa;
++    ppnum_t args_page, tree_page;
++    if (!PE_state.initialized || !args || args->Version != 2 || args->Revision != 2 ||
++        !PE_state.deviceTreeHead || !PE_state.deviceTreeSize ||
++        PE_state.deviceTreeSize != args->deviceTreeLength ||
++        SecureDTLookupEntry(NULL, "/chosen/memory-map", &entry) != kSuccess ||
++        SecureDTGetProperty(entry, "RAMDisk", &property, &length) != kSuccess ||
++        !property || length != 16) return EINVAL;
++    /* SecureDT guarantees four-byte alignment only. */
++    physical = n4k_cpg_u64((const uint8_t *)property);
++    stored = n4k_cpg_u64((const uint8_t *)property + 8);
++    if (stored != bytes) return EINVAL;
++    args_page = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)args);
++    tree_page = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)PE_state.deviceTreeHead);
++    if (!args_page || !tree_page) return EINVAL;
++    args_pa = ((uint64_t)args_page << 12) | ((uintptr_t)args & 4095);
++    tree_pa = ((uint64_t)tree_page << 12) | ((uintptr_t)PE_state.deviceTreeHead & 4095);
++    if (!n4k_cpg_boot_range_valid(physical, stored, args->physBase, args->memSize,
++        args->topOfKernelData, arm_vm_kernelcache_phys_end,
++        args_pa, sizeof(*args), tree_pa, PE_state.deviceTreeSize) ||
++        !mdev_cpg_mapping_matches((uintptr_t)args, args_pa, sizeof(*args)) ||
++        !mdev_cpg_mapping_matches((uintptr_t)PE_state.deviceTreeHead, tree_pa, PE_state.deviceTreeSize) ||
++        !mdev_cpg_mapping_matches(address, physical, stored)) return EINVAL;
++    return 0;
++#else
++    (void)address; (void)bytes;
++    return ENOTSUP;
++#endif
++}
++
++
+ static int
+ mdev_cpg_source(void *opaque, uint64_t offset, void *dst, uint32_t count)
+ {
+@@ -224,12 +291,17 @@
+     const uint8_t *input;
+     uint64_t bytes=(uint64_t)pages<<12;
+     uint32_t metadata;
+-    int error;
++    int error, boot_backing_verified=0;
+     *out=NULL;
+     if (phys || !pages) return 0; /* Physical devices retain their legacy path. */
+     if (base>(UINTPTR_MAX>>12) || bytes>UINTPTR_MAX-(base<<12)) return EINVAL;
+     input=(const uint8_t *)(uintptr_t)(base<<12);
+     if (memcmp(input,"N4KCPG1",8)) return 0; /* Ordinary images remain untouched. */
++    if (bytes>N4K_CPG_SMALL_BACKING) {
++        error=mdev_cpg_boot_backing((uintptr_t)input,bytes);
++        if (error) return error;
++        boot_backing_verified=1;
++    }
+     error=n4k_cpg_probe(input,bytes,&metadata);
+     if (error) return error; /* Recognized corrupt containers never fall back. */
+     c=kalloc_data(sizeof(*c),Z_WAITOK|Z_ZERO);
+@@ -237,6 +309,7 @@
+     c->metadata=kalloc_data(metadata,Z_WAITOK);
+     if (!c->metadata) { kfree_data(c,sizeof(*c)); return ENOMEM; }
+     c->base=(uintptr_t)input; c->bytes=bytes; c->metadata_bytes=metadata;
++    c->boot_backing_verified=boot_backing_verified;
+     lck_mtx_init(&c->lock,&mdev_cpg_grp,LCK_ATTR_NULL);
+     memcpy(c->metadata,input,metadata);
+     error=n4k_cpg_open(&c->core,c->metadata,metadata,bytes,mdev_cpg_source,c);
+@@ -589,8 +662,10 @@
+ 	case DKIOCGETN4KCPGINFO:
+ 		if (!(mdev[devid].mdFlags & mdInited)) return ENXIO;
+ 		if (!mdev[devid].mdCompressed) return ENOTTY;
++		if (((uint64_t)mdev[devid].mdSize << 12) != mdev[devid].mdCompressed->bytes) return EINVAL;
+ 		cpg_info->version = DK_N4K_CPG_INFO_VERSION;
+-		cpg_info->flags = DK_N4K_CPG_INFO_COMPRESSED;
++		cpg_info->flags = DK_N4K_CPG_INFO_COMPRESSED |
++		    (mdev[devid].mdCompressed->boot_backing_verified ? DK_N4K_CPG_INFO_BOOT_BACKING : 0);
+ 		cpg_info->logical_bytes = mdev[devid].mdCompressed->core.logical;
+ 		cpg_info->backing_bytes = (uint64_t)mdev[devid].mdSize << 12;
+ 		cpg_info->reserved = 0;
+--- /dev/null
++++ b/bsd/dev/n4k_cpg_reservation.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: BSD-2-Clause
++ * Bounds for a CPG copied into the loader's retained kernel-data prefix.
++ * These checks confer no authenticity and do not reserve memory themselves.
++ */
++#ifndef N4K_CPG_RESERVATION_H
++#define N4K_CPG_RESERVATION_H
++#define N4K_CPG_SMALL_BACKING 0x02000000ULL
++#define N4K_CPG_MAX_BACKING   0x44000000ULL
++
++static inline int
++n4k_cpg_boot_range_valid(uint64_t base, uint64_t bytes,
++    uint64_t window, uint64_t window_bytes, uint64_t retained_end,
++    uint64_t kernel_end, uint64_t args, uint64_t args_bytes,
++    uint64_t tree, uint64_t tree_bytes)
++{
++    if (!window || (window & 4095) || !window_bytes || (window_bytes & 4095) ||
++        window_bytes > UINT64_MAX - window || retained_end <= window ||
++        retained_end > window + window_bytes || (retained_end & 4095) ||
++        kernel_end <= window || kernel_end > retained_end ||
++        !base || (base & 4095) || !bytes || (bytes & 4095) ||
++        bytes > N4K_CPG_MAX_BACKING || base < kernel_end ||
++        base > retained_end || bytes > retained_end - base ||
++        !args_bytes || args_bytes > 4096 || args < kernel_end ||
++        args > base || args_bytes > base - args ||
++        !tree_bytes || tree_bytes > 1024 * 1024 || tree < kernel_end ||
++        tree > base || tree_bytes > base - tree) return 0;
++    if (!(args + args_bytes <= tree || tree + tree_bytes <= args)) return 0;
++    return 1;
++}
++#endif
+--- a/bsd/miscfs/mockfs/mockfs_rootv2.h
++++ b/bsd/miscfs/mockfs/mockfs_rootv2.h
+@@ -20,6 +20,8 @@
+ #define N4K_V2_FILE 2U
+ #define N4K_V2_CPG_INFO_VERSION 1U
+ #define N4K_V2_CPG_INFO_COMPRESSED 1U
++#define N4K_V2_CPG_INFO_BOOT_BACKING 2U
++#define N4K_V2_MAX_CPG_BACKING 0x44000000ULL
+ 
+ /* Return the size charged against the bounded mount transport. A recognized
+  * CPG must agree exactly with the block device's logical size; its stored
+@@ -34,10 +36,12 @@
+ 		charged_bytes = logical_bytes;
+ 	} else {
+ 		if (version != N4K_V2_CPG_INFO_VERSION ||
+-		    flags != N4K_V2_CPG_INFO_COMPRESSED ||
++		    (flags != N4K_V2_CPG_INFO_COMPRESSED &&
++		     flags != (N4K_V2_CPG_INFO_COMPRESSED | N4K_V2_CPG_INFO_BOOT_BACKING)) ||
+ 		    reported_logical_bytes != logical_bytes ||
+ 		    backing_bytes < 4096 || (backing_bytes & 4095)) return 1;
+ 		charged_bytes = backing_bytes;
++		if (flags & N4K_V2_CPG_INFO_BOOT_BACKING) maximum_bytes = N4K_V2_MAX_CPG_BACKING;
+ 	}
+ 	return charged_bytes > maximum_bytes;
+ }
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -125,7 +125,8 @@
+ 	if (!memcmp(raw_header, "N4KROOT", 8) && n4k_v2_u32(raw_header + 8) == 2) {
+ 		uint32_t metadata_bytes;
+ 		/* Bound resident storage; validate the filesystem against logical bytes. */
+-		if (n4k_v2_mount_limit(bytes, compressed_input, cpg_info.version, cpg_info.flags,
++		if ((compressed_input && cpg_info.reserved) ||
++		    n4k_v2_mount_limit(bytes, compressed_input, cpg_info.version, cpg_info.flags,
+ 		    cpg_info.logical_bytes, cpg_info.backing_bytes, 32 * 1024 * 1024) ||
+ 		    n4k_v2_metadata(raw_header, sizeof(raw_header), bytes, &metadata_bytes)) {
+ 			rvalue = EINVAL; goto done;
+--- a/bsd/sys/disk.h
++++ b/bsd/sys/disk.h
+@@ -305,6 +305,8 @@
+ 
+ #define DK_N4K_CPG_INFO_VERSION               1U
+ #define DK_N4K_CPG_INFO_COMPRESSED            0x00000001U
++/* Set only after exact boot RAMDisk, retained-prefix and page mapping checks. */
++#define DK_N4K_CPG_INFO_BOOT_BACKING          0x00000002U
+ #define DKIOCGETN4KCPGINFO                    _IOR('d', 94, dk_n4k_cpg_info_t)
+ #endif /* XNU_KERNEL_PRIVATE */
+ #ifdef PRIVATE

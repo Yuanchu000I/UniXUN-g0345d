@@ -1,0 +1,42 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7731,10 +7731,11 @@
+ 		g0345d_userland_stage(0xe6U, (uint64_t)((uint32_t)kr));
+ 	}
+ 	g0345d_task_access_valid = (KERN_SUCCESS == kr && IPC_PORT_VALID(port));
+ 	if (g0345d_signature_pid1) {
+ 		g0345d_userland_stage(0xedU, (uint64_t)(g0345d_task_access_valid ? 1U : 0U));
++		g0345d_userland_stage(0xf3U, (uint64_t)(KERN_SUCCESS != kr ? 2U : (g0345d_task_access_valid ? 1U : 0U)));
+ 	}
+ 	if (KERN_SUCCESS != kr || !g0345d_task_access_valid) {
+ 		error = 0;
+ 		if (require_success) {
+ 			KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V65", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V66", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V65 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V66 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }

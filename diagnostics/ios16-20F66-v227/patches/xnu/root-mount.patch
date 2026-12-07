@@ -1,0 +1,59 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1958,7 +1958,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V160 TIMER DAEMON", 0);
++		g0345d_batch_cell("G0345D XNU V162 ROOT MOUNT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -967,6 +967,8 @@
+ 	g0345d_bsd_step(50U, TRUE);
+ 
+ 	/* Preserve the last mount result while the original retry loop runs. */
++	extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
++	g0345d_gic_value("ROOT SELECT", 0, 1);
+ 	boolean_t ios165_first_root_attempt = TRUE;
+ 	/* Mount the root file system. */
+ 	while (TRUE) {
+@@ -976,6 +978,7 @@
+ 		bsd_init_kprintf("calling setconf\n");
+ 	g0345d_bsd_step(51U, FALSE);
+ 		setconf();
++		g0345d_gic_value("MD0 SELECTED", strcmp(rootdevice, "md0") == 0, 1);
+ 	g0345d_bsd_step(51U, TRUE);
+ 		if (ios165_first_root_attempt) { IOS165_M71_RAMROOT_EVENT(0x5194, 0); }
+ #if CONFIG_NETBOOT
+@@ -985,6 +988,9 @@
+ 		bsd_init_kprintf("vfs_mountroot\n");
+ 	g0345d_bsd_step(52U, FALSE);
+ 		err = vfs_mountroot();
++		if (ios165_first_root_attempt || !err) {
++			g0345d_gic_value("MOUNT ERRNO", (unsigned int)err, 2);
++		}
+ 	g0345d_bsd_step(52U, TRUE);
+ 		if (0 == err) {
+ 			IOS165_M71_RAMROOT_EVENT(0x5142, 0);
+@@ -1019,7 +1025,9 @@
+ 	bsd_init_kprintf("calling VFS_ROOT\n");
+ 	/* Get the vnode for '/'.  Set fdp->fd_fd.fd_cdir to reference it. */
+ 	g0345d_bsd_step(60U, FALSE);
+-	if (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {
++	int g0345d_root_error = VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel());
++	g0345d_gic_value("ROOT VNODE ERR", (unsigned int)g0345d_root_error, 3);
++	if (g0345d_root_error) {
+ 		panic("bsd_init: cannot find root vnode: %s", PE_boot_args());
+ 	}
+ 	(void)vnode_ref(init_rootvnode);
+@@ -1028,6 +1036,7 @@
+ 	lck_rw_lock_exclusive(&rootvnode_rw_lock);
+ 	set_rootvnode(init_rootvnode);
+ 	lck_rw_unlock_exclusive(&rootvnode_rw_lock);
++	g0345d_gic_value("SLASH READY", 1, 4);
+ 	init_rootvnode = NULLVP;  /* use rootvnode after this point */
+ 	g0345d_bsd_step(60U, TRUE);
+ 

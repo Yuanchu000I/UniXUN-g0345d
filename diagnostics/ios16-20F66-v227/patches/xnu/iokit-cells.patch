@@ -1,0 +1,117 @@
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -245,6 +245,12 @@
+ extern void source_corecrypto14_bootstrap(void);
+ #endif
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern void g0345d_batch_cell(const char *, unsigned int);
++#define V169(s,c) g0345d_batch_cell(s,c)
++#else
++#define V169(s,c) ((void)0)
++#endif
+ void
+ PE_init_iokit(void)
+ {
+@@ -372,12 +378,18 @@
+ 		KDBG_RELEASE(IOKDBG_CODE(DBG_BOOTER, 0), start_time_value, debug_wait_start_value, load_kernel_start_value, populate_registry_time_value);
+ 	}
+ 
++	V169("INIT IOKIT ENTER", 4);
+ 	InitIOKit(PE_state.deviceTreeHead);
++	V169("INIT IOKIT RETURN", 5);
+ #if defined(XNU_SOURCE_CORECRYPTO14)
+ 	/* configureDefaults uses SHA1 to derive the platform UUID. */
++	V169("CORECRYPTO ENTER", 14);
+ 	source_corecrypto14_bootstrap();
++	V169("CORECRYPTO RETURN", 15);
+ #endif
++	V169("CONFIGURE ENTER", 16);
+ 	ConfigureIOKit();
++	V169("CONFIGURE RETURN", 17);
+ }
+ 
+ void
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -130,6 +130,12 @@
+  */
+ void (*record_startup_extensions_function)(void) = NULL;
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern "C" void g0345d_batch_cell(const char *, unsigned int);
++#define V169(s,c) g0345d_batch_cell(s,c)
++#else
++#define V169(s,c) ((void)0)
++#endif
+ void
+ InitIOKit(void *dtTop)
+ {
+@@ -143,8 +149,12 @@
+ 	// of iokit basic service initialisation, or better we have IOLib stuff
+ 	// initialise as basic OS services.
+ 	//
++	V169("IO LIB ENTER", 6);
+ 	IOLibInit();
++	V169("IO LIB RETURN", 7);
++	V169("LIBKERN ENTER", 8);
+ 	OSlibkernInit();
++	V169("LIBKERN RETURN", 9);
+ 	IOMachPortInitialize();
+ 
+ 	gIOProgressBackbufferKey  = OSSymbol::withCStringNoCopy(kIOProgressBackbufferKey);
+@@ -160,13 +170,17 @@
+ 	if (__improbable(!ok)) {
+ 		panic("Failed to initialize IOKit root nub");
+ 	}
++	V169("ROOT ATTACH ENTER", 10);
+ 	gRootNub->attach(NULL);
++	V169("ROOT ATTACH RETURN", 11);
+ 
+ 	/* If the bootstrap segment set up a function to record startup
+ 	 * extensions, call it now.
+ 	 */
+ 	if (record_startup_extensions_function) {
+-		record_startup_extensions_function();
++		V169("RECORD KEXTS ENTER", 12);
++	record_startup_extensions_function();
++	V169("RECORD KEXTS RETURN", 13);
+ 	}
+ }
+ 
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -222,6 +222,12 @@
+ 
+ TUNABLE(startup_debug_t, startup_debug, "startup_debug", 0);
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern void g0345d_batch_cell(const char *, unsigned int);
++#define V169(s,c) g0345d_batch_cell(s,c)
++#else
++#define V169(s,c) ((void)0)
++#endif
+ static inline void
+ kernel_bootstrap_log(const char *message)
+ {
+@@ -912,7 +918,9 @@
+ 
+ #ifdef  IOKIT
+ 	kernel_bootstrap_log("PE_init_iokit");
++	V169("PE IOKIT ENTER", 2);
+ 	PE_init_iokit();
++	V169("PE IOKIT RETURN", 3);
+ #endif
+ 
+ 	assert(ml_get_interrupts_enabled() == FALSE);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V167 CACHE", 0);
++		g0345d_batch_cell("G0345D XNU V169 IOKIT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

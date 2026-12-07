@@ -3,13 +3,37 @@
 [中文说明](README.zh.md) | [Porting record](porting.toml) | [Current status](docs/status.md)
 
 Experimental GREE G0345D (G3), Qualcomm MSM8996, targeting iPhone iOS 16.5
-build 20F66 / Darwin 22.5.0. Current V160 diagnostic sources use XNU
-8796.121.2 and 151 ordered patches: native-only, prelink skipped, no 20F66
-donor kexts.
+build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
-or a complete iOS boot.
+or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-03
+## Current checkpoint — 2026-12-07 (V223–V227)
+
+Real-hardware volatile RAM boots on G0345D now run XNU 8796.121.2 with **13
+authentic 20F66 donor kexts prelinked** (`AMFI`, `CoreTrust`, `AppleImage4`,
+`IOSurface`, `IOHIDFamily`, `corecrypto`, etc.) and a RAM-staged MockFS v3 / CPG
+root filesystem:
+
+- **V220–V223**: `launchd` (PID 1), `amfid`, `notifyd`, `configd`,
+  `containermanagerd`, `lsd`, `keybagd`, `backboardd`, and **`SpringBoard` all
+  run simultaneously with zero crashes** (`SB T/A/S/N = 0/0/0/15` live
+  processes). `backboardd` opens `IOMobileFramebuffer` and performs its initial
+  `SwapBegin`/`SwapEnd` bring-up sequence.
+- **V224–V225**: Added a live `IOSurfaceRoot` scanner and CPU framebuffer blit
+  path to G0345D's `1080×1920` RGB24 UEFI display. Real hardware confirmed the
+  scanner runs cleanly (`cap = 512`) and `Swap #1` is `backboardd`'s initial
+  blank/clear swap (`s0..s3 = 0`, `lmask = 0x80000007`).
+- **V226**: Live main-thread stack X-ray showed `backboardd` is healthy and idle
+  in `CoreFoundation` `CFRunLoopRunSpecific`, while `SpringBoard`'s main thread
+  is blocked in a synchronous `Foundation` `NSXPCConnection` call
+  (`xpc_connection_send_message_with_reply_sync` → `mach_msg2_trap`).
+- **V227** (host-built and offline-verified, ready for next volatile RAM boot):
+  adds `SB F7..F16` deep stack capture and `mach_msg` sync XPC payload snooping
+  to identify and unblock the exact service `SpringBoard` is waiting on.
+
+See the [V223–V227 source and progress summary](diagnostics/ios16-20F66-v227/README.md).
+
+## Earlier XNU checkpoint — 2026-12-03 (V160)
 
 V160's supplemental device photograph confirms execution in XNU/BSD. Timer
 INTID27 entered and completed 35 sampled handler cycles; all 16 sticky

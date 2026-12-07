@@ -1,0 +1,382 @@
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -90,6 +90,10 @@
+ #include <sys/vm.h>
+ #include <sys/uio_internal.h>
+ #include <libkern/libkern.h>
++#include <libkern/zlib.h>
++#include <kern/kalloc.h>
++#include <kern/locks.h>
++#include "n4k_cpg.h"
+ #include <os/atomic_private.h>
+ 
+ #include <vm/pmap.h>
+@@ -158,7 +162,10 @@
+ 	.d_type       = D_DISK,
+ };
+ 
++struct mdev_cpg;
++
+ struct mdev {
++	struct mdev_cpg *mdCompressed; /* logical read service; stored range remains mdBase/mdSize */
+ 	uint64_t        mdBase;         /* base page number (pages are assumed to be 4K). Multiply by 4096 to find actual address */
+ 	uint32_t        mdSize;         /* size in pages (pages are assumed to be 4K). Multiply by 4096 to find actual size. */
+ 	int                     mdFlags;        /* flags */
+@@ -178,6 +185,124 @@
+ static uint32_t g0345d_md_before(int, uint64_t, uint64_t, uintptr_t);
+ static void g0345d_md_after(uint32_t, uint64_t, uintptr_t);
+ 
++/* Independent-block read service for virtual RAMDisks only.
++ * mdBase/mdSize always retain STORED backing bytes for reservation/overlap.
++ * Mockfs's existing 32MiB mount gate is intentionally not changed here.
++ */
++struct mdev_cpg {
++    uintptr_t base;
++    uint64_t bytes;
++    uint8_t *metadata;
++    uint32_t metadata_bytes;
++    lck_mtx_t lock;
++    struct n4k_cpg core;
++};
++static LCK_GRP_DECLARE(mdev_cpg_grp, "mdev-compressed-read");
++
++static int
++mdev_cpg_source(void *opaque, uint64_t offset, void *dst, uint32_t count)
++{
++    struct mdev_cpg *c=opaque;
++    if (offset>c->bytes || count>c->bytes-offset) return EIO;
++    memcpy(dst,(const void *)(c->base+(uintptr_t)offset),count);
++    return 0;
++}
++
++static void
++mdev_cpg_dispose(struct mdev_cpg *c)
++{
++    if (!c) return;
++    lck_mtx_destroy(&c->lock,&mdev_cpg_grp);
++    kfree_data(c->metadata,c->metadata_bytes);
++    kfree_data(c,sizeof(*c));
++}
++
++static int
++mdev_cpg_prepare(uint64_t base, unsigned int pages, int phys, struct mdev_cpg **out)
++{
++    struct mdev_cpg *c;
++    const uint8_t *input;
++    uint64_t bytes=(uint64_t)pages<<12;
++    uint32_t metadata;
++    int error;
++    *out=NULL;
++    if (phys || !pages) return 0; /* Physical devices retain their legacy path. */
++    if (base>(UINTPTR_MAX>>12) || bytes>UINTPTR_MAX-(base<<12)) return EINVAL;
++    input=(const uint8_t *)(uintptr_t)(base<<12);
++    if (memcmp(input,"N4KCPG1",8)) return 0; /* Ordinary images remain untouched. */
++    error=n4k_cpg_probe(input,bytes,&metadata);
++    if (error) return error; /* Recognized corrupt containers never fall back. */
++    c=kalloc_data(sizeof(*c),Z_WAITOK|Z_ZERO);
++    if (!c) return ENOMEM;
++    c->metadata=kalloc_data(metadata,Z_WAITOK);
++    if (!c->metadata) { kfree_data(c,sizeof(*c)); return ENOMEM; }
++    c->base=(uintptr_t)input; c->bytes=bytes; c->metadata_bytes=metadata;
++    lck_mtx_init(&c->lock,&mdev_cpg_grp,LCK_ATTR_NULL);
++    memcpy(c->metadata,input,metadata);
++    error=n4k_cpg_open(&c->core,c->metadata,metadata,bytes,mdev_cpg_source,c);
++    if (error) { mdev_cpg_dispose(c); return error; }
++    *out=c;
++    return 0;
++}
++
++static int
++mdev_cpg_rw(struct mdev_cpg *c, struct uio *uio)
++{
++    uint8_t *scratch;
++    int error=0;
++    if (uio_rw(uio)!=UIO_READ) return EROFS;
++    if (uio_offset(uio)<0 || uio_resid(uio)<0 || (uint64_t)uio_offset(uio)>c->core.logical) return EINVAL;
++    if (!uio_resid(uio) || (uint64_t)uio_offset(uio)==c->core.logical) return 0;
++    scratch=kalloc_data(16384,Z_WAITOK);
++    if (!scratch) return ENOMEM;
++    while (uio_resid(uio)>0 && (uint64_t)uio_offset(uio)<c->core.logical) {
++        uint64_t remain=c->core.logical-(uint64_t)uio_offset(uio);
++        uint32_t take=16384, done=0;
++        if ((uint64_t)uio_resid(uio)<take) take=(uint32_t)uio_resid(uio);
++        if (remain<take) take=(uint32_t)remain;
++        lck_mtx_lock(&c->lock);
++        error=n4k_cpg_read(&c->core,(uint64_t)uio_offset(uio),scratch,take,&done);
++        lck_mtx_unlock(&c->lock);
++        /* Never hold the decoder lock across faulting user memory accesses. */
++        if (done) {
++            int move_error=uiomove((caddr_t)scratch,(int)done,uio);
++            if (move_error) { error=move_error; break; }
++        }
++        if (error) break;
++    }
++    kfree_data(scratch,16384);
++    return error;
++}
++
++static void
++mdev_cpg_strategy(struct mdev_cpg *c, int sector, struct buf *bp)
++{
++    uint64_t offset, length=c->core.logical;
++    uint32_t count=buf_count(bp), done=0;
++    caddr_t destination=NULL;
++    int error=0;
++    buf_setresid(bp,count);
++    if (!(buf_flags(bp)&B_READ)) { error=EROFS; goto finish; }
++    if (sector<=0 || buf_blkno(bp)<0 || (uint64_t)buf_blkno(bp)>UINT64_MAX/(uint32_t)sector) {
++        error=EINVAL; goto finish;
++    }
++    offset=(uint64_t)buf_blkno(bp)*(uint32_t)sector;
++    if (offset>length) { error=EINVAL; goto finish; }
++    if (offset==length || !count) goto finish;
++    if (count>length-offset) count=(uint32_t)(length-offset);
++    error=buf_map(bp,&destination);
++    if (error) goto finish;
++    lck_mtx_lock(&c->lock);
++    error=n4k_cpg_read(&c->core,offset,destination,count,&done);
++    lck_mtx_unlock(&c->lock);
++    buf_unmap(bp);
++finish:
++    buf_setresid(bp,buf_count(bp)-done);
++    if (error) buf_seterror(bp,error);
++    buf_biodone(bp);
++}
++
++
+ int mdevBMajor = -1;
+ int mdevCMajor = -1;
+ 
+@@ -233,6 +358,7 @@
+ 	if (uio_resid(uio) < 0) {
+ 		return EINVAL;
+ 	}
++	if (mdev[devid].mdCompressed) return mdev_cpg_rw(mdev[devid].mdCompressed,uio);
+ 	mdata = ((addr64_t)mdev[devid].mdBase << 12) + uio->uio_offset; /* Point to the area in "file" */
+ 
+ 	saveflag = uio->uio_segflg;                                                     /* Remember what the request is */
+@@ -275,6 +401,12 @@
+ 
+ 	devid = minor(buf_device(bp));                                                  /* Get minor device number */
+ 
++	if (devid<0 || devid>=NB_MAX_MDEVICES) {
++		buf_setresid(bp,buf_count(bp)); buf_seterror(bp,ENXIO); buf_biodone(bp); return;
++	}
++	if (mdev[devid].mdCompressed && (mdev[devid].mdFlags&mdInited)) {
++		mdev_cpg_strategy(mdev[devid].mdCompressed,mdev[devid].mdSecsize,bp); return;
++	}
+ 	if ((mdev[devid].mdFlags & mdInited) == 0) {            /* Have we actually been defined yet? */
+ 		buf_seterror(bp, ENXIO);
+ 		buf_biodone(bp);
+@@ -435,18 +567,21 @@
+ 		if (*f < DEV_BSIZE) {
+ 			return EINVAL;                                /* Too short? */
+ 		}
++		if (mdev[devid].mdCompressed && (*f>65536 || (*f&(*f-1)) ||
++		    (mdev[devid].mdCompressed->core.logical%*f))) return EINVAL;
+ 		mdev[devid].mdSecsize = *f;                                             /* set the new block size */
+ 		break;
+ 
+ 	case DKIOCISWRITABLE:
+-		*f = 1;
++		*f = mdev[devid].mdCompressed ? 0 : 1;
+ 		break;
+ 
+ 	case DKIOCGETBLOCKCOUNT:
+ 		if (!(mdev[devid].mdFlags & mdInited)) {
+ 			return ENXIO;
+ 		}
+-		*o = ((mdev[devid].mdSize << 12) + mdev[devid].mdSecsize - 1) / mdev[devid].mdSecsize;
++		*o = ((mdev[devid].mdCompressed ? mdev[devid].mdCompressed->core.logical :
++		    ((uint64_t)mdev[devid].mdSize << 12)) + mdev[devid].mdSecsize - 1) / mdev[devid].mdSecsize;
+ 		break;
+ 
+ 	/*
+@@ -457,6 +592,7 @@
+ 	 *   What is your size?
+ 	 */
+ 	case DKIOCGETMEMDEVINFO:
++		if (mdev[devid].mdCompressed) return ENOTSUP; /* No direct-map shortcut into compressed bytes. */
+ 		if (!(mdev[devid].mdFlags & mdInited)) {
+ 			return ENXIO;
+ 		}
+@@ -707,6 +843,16 @@
+ 		return -1;                                                                              /* Nope... */
+ 	}
+ 
++	struct mdev_cpg *compressed=NULL;
++	int compressed_error=mdev_cpg_prepare(base,size,phys,&compressed);
++	if (compressed_error) {
++		devfs_remove(mdev[devid].mdbdevb); devfs_remove(mdev[devid].mdcdevb);
++		bzero(&mdev[devid],sizeof(mdev[devid]));
++		printf("mdevadd: compressed input rejected: %d\n",compressed_error);
++		return -1;
++	}
++	mdev[devid].mdCompressed=compressed;
++	if (compressed) mdev[devid].mdFlags|=mdRO;
+ 	mdev[devid].mdBase = base;                                                      /* Set the base address of ram disk */
+ 	mdev[devid].mdSize = size;                                                      /* Set the length of the ram disk */
+ 	mdev[devid].mdSecsize = DEV_BSIZE;                                      /* Set starting block size */
+@@ -744,6 +890,9 @@
+ 		devfs_remove(mdev[i].mdbdevb);                  /* Remove the block device */
+ 		devfs_remove(mdev[i].mdcdevb);                  /* Remove the character device */
+ 
++		/* Existing removeall requires quiesced users; release decoder only here. */
++		mdev_cpg_dispose(mdev[i].mdCompressed);
++		mdev[i].mdCompressed=NULL;
+ 		mdev[i].mdBase = 0;                             /* Clear the mdev's storage */
+ 		mdev[i].mdSize = 0;
+ 		mdev[i].mdSecsize = 0;
+@@ -772,7 +921,7 @@
+ 	}
+ 
+ 	*base = mdev[devid].mdBase << 12;
+-	*size = mdev[devid].mdSize << 12;
++	*size = (uint64_t)mdev[devid].mdSize << 12;
+ 
+ 	/* make sure (base, size) is a valid range and will not overflow */
+ 	assert(*size < (UINT64_MAX - *base));
+--- /dev/null
++++ b/bsd/dev/n4k_cpg.h
+@@ -0,0 +1,141 @@
++/* SPDX-License-Identifier: BSD-2-Clause
++ * Read-only independent zlib blocks. CRCs detect corruption, not authenticity.
++ * Caller owns immutable metadata, backing storage, and serialization/lifetime.
++ * Include stdint/stddef/string/errno and the platform zlib header first.
++ */
++#ifndef N4K_CPG_H
++#define N4K_CPG_H
++#define N4K_CPG_BLOCK 65536U
++#define N4K_CPG_ARENA 65536U
++#define N4K_CPG_RAW 0x80000000U
++#define N4K_CPG_MAX_LOGICAL 0x100000000ULL
++typedef int (*n4k_cpg_source)(void *, uint64_t, void *, uint32_t);
++struct n4k_cpg {
++    const uint8_t *meta;
++    uint64_t logical, stored;
++    uint32_t blocks, cached, arena_used, arena_peak;
++    n4k_cpg_source source;
++    void *source_ctx;
++    uint64_t arena[N4K_CPG_ARENA / 8];
++    uint8_t encoded[N4K_CPG_BLOCK], decoded[N4K_CPG_BLOCK];
++};
++static uint32_t n4k_cpg_u32(const uint8_t *p) {
++    return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
++}
++static uint64_t n4k_cpg_u64(const uint8_t *p) {
++    return n4k_cpg_u32(p) | (uint64_t)n4k_cpg_u32(p+4)<<32;
++}
++static int n4k_cpg_probe(const uint8_t *h, uint64_t backing, uint32_t *metadata) {
++    uint64_t logical, stored, data;
++    uint32_t blocks;
++    if (!h || !metadata || backing < 4096 || memcmp(h, "N4KCPG1", 8) ||
++        n4k_cpg_u32(h+8)!=1 || n4k_cpg_u32(h+12)!=4096 ||
++        n4k_cpg_u32(h+16)!=N4K_CPG_BLOCK || n4k_cpg_u32(h+60)) return EINVAL;
++    blocks=n4k_cpg_u32(h+20); logical=n4k_cpg_u64(h+24);
++    stored=n4k_cpg_u64(h+32); data=n4k_cpg_u64(h+48);
++    if (!logical || logical>N4K_CPG_MAX_LOGICAL || (logical&4095) ||
++        blocks!=(logical+65535)/65536 || n4k_cpg_u64(h+40)!=4096 ||
++        data!=((4096+(uint64_t)blocks*16+4095)&~4095ULL) ||
++        stored!=backing || (stored&4095) || data>=stored) return EINVAL;
++    *metadata=(uint32_t)data;
++    return 0;
++}
++static int n4k_cpg_open(struct n4k_cpg *s, const uint8_t *meta, uint32_t available,
++    uint64_t backing, n4k_cpg_source source, void *source_ctx) {
++    uint32_t size, i, crc;
++    uint64_t next;
++    uint8_t zero[4]={0};
++    int rc;
++    if (!s) return EINVAL;
++    s->meta=NULL; s->cached=UINT32_MAX;
++    if (!meta || !source || available<64 ||
++        n4k_cpg_probe(meta,backing,&size) || available!=size) return EINVAL;
++    crc=(uint32_t)crc32(0,meta,56);
++    crc=(uint32_t)crc32(crc,zero,4);
++    crc=(uint32_t)crc32(crc,meta+60,size-60);
++    if (crc!=n4k_cpg_u32(meta+56)) return EIO;
++    for (i=64;i<4096;i++) if (meta[i]) return EINVAL;
++    for (i=4096+n4k_cpg_u32(meta+20)*16;i<size;i++) if (meta[i]) return EINVAL;
++    next=size;
++    for (i=0;i<n4k_cpg_u32(meta+20);i++) {
++        const uint8_t *e=meta+4096+i*16;
++        uint32_t flags=n4k_cpg_u32(e+8), len=flags&~N4K_CPG_RAW;
++        uint64_t remain=n4k_cpg_u64(meta+24)-(uint64_t)i*N4K_CPG_BLOCK;
++        uint32_t expected=remain<N4K_CPG_BLOCK?(uint32_t)remain:N4K_CPG_BLOCK;
++        if (n4k_cpg_u64(e)!=next || !len || len>expected ||
++            ((flags&N4K_CPG_RAW)?len!=expected:len>=expected) ||
++            next>backing || len>backing-next) return EINVAL;
++        next+=len;
++    }
++    if (backing!=((next+4095)&~4095ULL)) return EINVAL;
++    /* Check canonical final padding without allocating another page. */
++    if (backing>next) {
++        rc=source(source_ctx,next,s->encoded,(uint32_t)(backing-next));
++        if (rc) return rc;
++        for (i=0;i<backing-next;i++) if (s->encoded[i]) return EINVAL;
++    }
++    s->meta=meta; s->logical=n4k_cpg_u64(meta+24); s->stored=backing;
++    s->blocks=n4k_cpg_u32(meta+20); s->cached=UINT32_MAX;
++    s->source=source; s->source_ctx=source_ctx; s->arena_used=0; s->arena_peak=0;
++    return 0;
++}
++static voidpf n4k_cpg_alloc(voidpf opaque, uInt count, uInt bytes) {
++    struct n4k_cpg *s=(struct n4k_cpg *)opaque;
++    uint64_t size=(uint64_t)count*bytes, start=(s->arena_used+7U)&~7U;
++    void *p;
++    if (!size || start>N4K_CPG_ARENA || size>N4K_CPG_ARENA-start) return NULL;
++    p=(uint8_t *)s->arena+start;
++    memset(p,0,(size_t)size); s->arena_used=(uint32_t)(start+size);
++    if (s->arena_used>s->arena_peak) s->arena_peak=s->arena_used;
++    return p;
++}
++static void n4k_cpg_free(voidpf opaque, voidpf address) { (void)opaque; (void)address; }
++static int n4k_cpg_block(struct n4k_cpg *s, uint32_t block) {
++    const uint8_t *e;
++    uint32_t flags, len, expected;
++    uint64_t remain;
++    int rc;
++    z_stream z;
++    if (block>=s->blocks) return EINVAL;
++    if (block==s->cached) return 0;
++    s->cached=UINT32_MAX; /* Failed decodes can never poison the cache key. */
++    e=s->meta+4096+block*16; flags=n4k_cpg_u32(e+8); len=flags&~N4K_CPG_RAW;
++    remain=s->logical-(uint64_t)block*N4K_CPG_BLOCK;
++    expected=remain<N4K_CPG_BLOCK?(uint32_t)remain:N4K_CPG_BLOCK;
++    rc=s->source(s->source_ctx,n4k_cpg_u64(e),s->encoded,len);
++    if (rc) return rc;
++    if (flags&N4K_CPG_RAW) memcpy(s->decoded,s->encoded,expected);
++    else {
++        memset(&z,0,sizeof(z)); s->arena_used=0;
++        z.zalloc=n4k_cpg_alloc; z.zfree=n4k_cpg_free; z.opaque=s;
++        rc=inflateInit(&z);
++        if (rc!=Z_OK) return rc==Z_MEM_ERROR?ENOMEM:EIO;
++        z.next_in=s->encoded; z.avail_in=len;
++        z.next_out=s->decoded; z.avail_out=expected;
++        rc=inflate(&z,Z_FINISH);
++        if (rc!=Z_STREAM_END || z.total_in!=len || z.total_out!=expected || z.avail_in) {
++            inflateEnd(&z); return EIO;
++        }
++        if (inflateEnd(&z)!=Z_OK) return EIO;
++    }
++    if ((uint32_t)crc32(0,s->decoded,expected)!=n4k_cpg_u32(e+12)) return EIO;
++    s->cached=block;
++    return 0;
++}
++static int n4k_cpg_read(struct n4k_cpg *s, uint64_t offset, void *destination,
++    uint32_t count, uint32_t *done) {
++    uint8_t *dst=(uint8_t *)destination;
++    int rc;
++    if (!done) return EINVAL;
++    *done=0;
++    if (!s || !s->meta || (!dst&&count) || offset>s->logical || count>s->logical-offset) return EINVAL;
++    while (*done<count) {
++        uint32_t within=(uint32_t)(offset&65535), take=N4K_CPG_BLOCK-within;
++        if (take>count-*done) take=count-*done;
++        rc=n4k_cpg_block(s,(uint32_t)(offset/65536));
++        if (rc) return rc;
++        memcpy(dst+*done,s->decoded+within,take); *done+=take; offset+=take;
++    }
++    return 0;
++}
++#endif

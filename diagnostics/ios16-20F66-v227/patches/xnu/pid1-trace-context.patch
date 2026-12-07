@@ -1,0 +1,176 @@
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -4639,7 +4639,9 @@
+ 		return EPERM;
+ 	}
+ #endif
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	/* fcntl registers cache signatures without exec image parameters. */
++	const bool trace_pid1 = proc_getpid(current_proc()) == 1;
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x64U, (uint64_t)size);
+ 	}
+ 	ptrauth_generic_signature_t cs_blob_sig = {0};
+@@ -4674,7 +4676,7 @@
+ 	 * blob which we allocate from the read-only allocator.
+ 	 */
+ 	error = cs_blob_init_validated(addr, size, &tmp_blob, &cd);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x65U, (uint64_t)(int64_t)error);
+ 	}
+ 	if (error != 0) {
+@@ -4688,7 +4690,7 @@
+ 
+ 	/* Perform 1st stage reconstitution */
+ 	error = reconstitute_code_signature(&tmp_blob);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x66U, (uint64_t)(int64_t)error);
+ 	}
+ 	if (error != 0) {
+@@ -4725,7 +4727,7 @@
+ 
+ 	/* AMFI needs to see the current blob state at the RO address */
+ 	zalloc_ro_update_elem(ZONE_ID_CS_BLOB, blob_ro, &tmp_blob);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x67U, (uint64_t)(blob_ro != NULL));
+ 	}
+ 
+@@ -4748,7 +4750,7 @@
+ #endif /* HAS_APPLE_PAC */
+ 
+ #endif /* CODE_SIGNING_MONITOR */
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x68U, 0);
+ 	}
+ 
+@@ -4798,7 +4800,7 @@
+ 		goto out;
+ 	}
+ #endif /* CONFIG_MACF */
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x69U, (uint64_t)(int64_t)error);
+ 	}
+ 
+@@ -4808,13 +4810,13 @@
+ 		goto out;
+ 	}
+ #endif
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x6aU, (uint64_t)(int64_t)error);
+ 	}
+ 
+ 	/* Perform 2nd stage reconstitution */
+ 	error = reconstitute_code_signature_2nd_stage(&tmp_blob);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x6bU, (uint64_t)(int64_t)error);
+ 	}
+ 	if (error != 0) {
+@@ -4822,11 +4824,11 @@
+ 	}
+ 
+ 	/* Setup any multi-level hashing for the code signature */
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x79U, 0);
+ 	}
+ 	error = setup_multilevel_hashing(&tmp_blob);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x7aU, (uint64_t)(int64_t)error);
+ 	}
+ 	if (error != 0) {
+@@ -4834,11 +4836,11 @@
+ 	}
+ 
+ 	/* Ensure security critical auxiliary blobs still exist */
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x7bU, 0);
+ 	}
+ 	error = validate_auxiliary_signed_blobs(&tmp_blob);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x7cU, (uint64_t)(int64_t)error);
+ 	}
+ 	if (error != 0) {
+@@ -4853,11 +4855,11 @@
+ 	 * that is the last part of signature validation which can shift the code
+ 	 * signature around.
+ 	 */
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x7dU, 0);
+ 	}
+ 	error = accelerate_entitlement_queries(&tmp_blob);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x6cU, (uint64_t)(int64_t)error);
+ 	}
+ 	if (error != 0) {
+@@ -4892,7 +4894,7 @@
+ #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
+ 	/* Authenticate before publishing the signed object or taking its locks. */
+ 	error = cs_native4k_prepare(vp, &tmp_blob);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x6dU, (uint64_t)(int64_t)error);
+ 	}
+ 	if (error != 0) {
+@@ -4917,7 +4919,7 @@
+ 		goto out;
+ 	}
+ 	uip = vp->v_ubcinfo;
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x6eU, (uint64_t)(uip != NULL));
+ 	}
+ 
+@@ -5007,12 +5009,12 @@
+ 		}
+ 	}
+ 
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x6fU, 1);
+ 	}
+ 	/* mark this vnode's VM object as having "signed pages" */
+ 	kr = memory_object_signed(uip->ui_control, TRUE);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x70U, (uint64_t)(int64_t)kr);
+ 	}
+ 	if (kr != KERN_SUCCESS) {
+@@ -5069,7 +5071,7 @@
+ 	 * page while adding in a new blob for this vnode.
+ 	 */
+ 	uip->cs_blobs = blob_ro;
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x71U, (uint64_t)(uip->cs_blobs != NULL));
+ 	}
+ 
+@@ -5095,7 +5097,7 @@
+ 	}
+ 
+ 	vnode_unlock(vp);
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x72U, (uint64_t)record_mtime);
+ 	}
+ 
+@@ -5107,7 +5109,7 @@
+ 		*ret_blob = blob_ro;
+ 	}
+ 
+-	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++	if (trace_pid1) {
+ 		g0345d_userland_stage(0x73U, (uint64_t)(int64_t)error);
+ 	}
+ 	error = 0;      /* success ! */

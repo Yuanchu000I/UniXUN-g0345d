@@ -1,0 +1,182 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1958,7 +1958,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V158 STACK BOUNDARY", 0);
++		g0345d_batch_cell("G0345D XNU V159 MAINT IRQ", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -2076,6 +2076,40 @@
+  g0345d_gic_value("WAIT DAIF", daif, 19);
+ }
+ 
++/* V159: green milestones overlay the eight white assembly tiles.
++ * No allocation, sleep, IRQ-mask changes or device-register accesses.
++ * The validated marker base covers every pixel/cache line touched here.
++ * The assembly white writer preserves green milestones on later passes.
++ */
++void g0345d_maintenance_tile(unsigned int slot);
++__attribute__((noinline)) void
++g0345d_maintenance_tile(unsigned int slot)
++{
++ uint64_t base = g0345d_cont_marker_base;
++ if (base == 0 || slot >= 8U) { return; }
++ for (unsigned int y = 0; y < 24U; y++) {
++  unsigned long first = base + slot * 120UL + y * 3240UL;
++  volatile unsigned char *pixel = (volatile unsigned char *)first;
++  for (unsigned int x = 0; x < 24U; x++) {
++   pixel[x * 3U] = 0; pixel[x * 3U + 1U] = 255; pixel[x * 3U + 2U] = 0;
++  }
++  for (unsigned long line = first & ~63UL; line < first + 72UL; line += 64UL) {
++   __asm__ volatile("dc civac, %0" :: "r"(line) : "memory");
++  }
++ }
++ __asm__ volatile("dsb sy" ::: "memory");
++}
++
++/* Dedicated cells; never overwrite the root/maintenance WAIT fields. */
++void g0345d_root_irq_stage(unsigned int stage, uint64_t value);
++__attribute__((noinline)) void
++g0345d_root_irq_stage(unsigned int stage, uint64_t value)
++{
++ if (stage == 0x600U) { g0345d_gic_value("ROOT IRQ PC", value, 31); }
++ if (stage == 0x601U) { g0345d_gic_value("ROOT IRQ IAR", value, 32); }
++ g0345d_gic_value("ROOT IRQ STAGE", stage, 33);
++}
++
+ /* V40: latest root-device lookup state shares the BSD diagnostic grid. */
+ void g0345d_root_value(unsigned int state);
+ __attribute__((noinline)) void
+--- a/osfmk/arm64/cswitch.s
++++ b/osfmk/arm64/cswitch.s
+@@ -335,6 +335,13 @@
+     ldr x9, [x9, EXT(g0345d_cont_marker_base)@pageoff]
+     cbz x9, Lg158_done_\@
+     add x9, x9, #(120 * \slot)
++    /* V159: retain a completed green maintenance milestone. */
++    ldrb w13, [x9]
++    cbnz w13, Lg159_white_\@
++    ldrb w13, [x9, #1]
++    cmp w13, #255
++    b.eq Lg158_done_\@
++Lg159_white_\@:
+     mov x10, #24
+     mov w11, #255
+ Lg158_row_\@:
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -807,6 +807,7 @@
+ extern volatile uintptr_t g0345d_root_sleep_thread;
+ extern volatile uintptr_t g0345d_root_switch_next;
+ extern void g0345d_root_wait_event(unsigned int, uint64_t);
++extern void g0345d_maintenance_tile(unsigned int);
+ extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
+ 
+ void
+@@ -3855,6 +3856,9 @@
+ 	const boolean_t traceRoot = g0345d_root_sleep_thread != 0 &&
+ 	    g0345d_root_sleep_thread == (uintptr_t)self;
+ 	if (traceRoot) { g0345d_root_wait_event(0x340U, self->state); }
++	const boolean_t traceMaint = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_switch_next == (uintptr_t)self;
++	if (traceMaint) { g0345d_maintenance_tile(6); }
+ 	s = splsched();
+ 	if (traceRoot) { g0345d_root_wait_event(0x341U, self->state); }
+ 
+@@ -3888,6 +3892,10 @@
+ 		thread_lock(self);
+ 		new_thread = thread_select(self, processor, &reason);
+ 		thread_unlock(self);
++		if (traceMaint) {
++			g0345d_gic_value("MAINT NEXT", (uint64_t)(uintptr_t)new_thread, 26);
++			g0345d_maintenance_tile(7);
++		}
+ 		if (traceRoot) { g0345d_root_wait_event(0x343U, new_thread == self ? 1 : 0); }
+ 	} while (!thread_invoke(self, new_thread, reason));
+ 
+@@ -6773,7 +6781,7 @@
+ #if __arm64__
+ 	/* Check to see if the recommended cores failsafe is active */
+ 	sched_recommended_cores_maintenance();
+-	if (traceNext) { g0345d_root_wait_event(0x509U, 0); }
++	if (traceNext) { g0345d_maintenance_tile(0); g0345d_root_wait_event(0x509U, 0); g0345d_maintenance_tile(1); }
+ #endif /* __arm64__ */
+ 
+ 
+@@ -6789,9 +6797,9 @@
+ 	    sched_pri_shifts[TH_BUCKET_SHARE_FG], sched_pri_shifts[TH_BUCKET_SHARE_BG],
+ 	    sched_pri_shifts[TH_BUCKET_SHARE_UT], sched_pri_shifts[TH_BUCKET_SHARE_DF], 0);
+ 
+-	if (traceNext) { g0345d_root_wait_event(0x50aU, 0); }
++	if (traceNext) { g0345d_maintenance_tile(2); g0345d_root_wait_event(0x50aU, 0); g0345d_maintenance_tile(3); }
+ 	assert_wait((event_t)sched_timeshare_maintenance_continue, THREAD_UNINT);
+-	if (traceNext) { g0345d_root_wait_event(0x50bU, 0); }
++	if (traceNext) { g0345d_maintenance_tile(4); g0345d_root_wait_event(0x50bU, 0); g0345d_maintenance_tile(5); }
+ 	thread_block((thread_continue_t)sched_timeshare_maintenance_continue);
+ 	/*NOTREACHED*/
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2099,10 +2099,20 @@
+ 	__builtin_unreachable();
+ }
+ 
++extern volatile uintptr_t g0345d_root_sleep_event;
++extern void g0345d_root_irq_stage(unsigned int, uint64_t);
++static uint32_t g0345d_root_irq_claimed;
+ void
+ sleh_irq(arm_saved_state_t *state)
+ {
+ #if defined(MSM8996) && HAS_GIC_V3
++	/* V159: capture only the first IRQ after root-wait diagnostics arm.
++	 * Original acknowledge, timer dispatch, EOI and interrupt policy remain.
++	 * Claim before drawing; nested/repeated IRQs cannot replay these writes.
++	 */
++	const boolean_t root_irq = g0345d_root_sleep_event != 0 &&
++	    os_atomic_cmpxchg(&g0345d_root_irq_claimed, 0U, 1U, relaxed);
++	if (root_irq) { g0345d_root_irq_stage(0x600U, get_saved_state_pc(state)); }
+ 	/* GICv3 Group1 NS arrives as IRQ. The normal vector assembly still
+ 	 * provides the saved state and interrupt stack. No diagnostic VBAR. */
+ 	/*V85_BEGIN*/uint32_t irq_probe = g0345d_irq_probe_begin(state); /*V85_END*/cpu_data_t *cdp = getCpuDatap();
+@@ -2111,6 +2121,7 @@
+ #endif
+ 	uint64_t iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
+ 	__builtin_arm_isb(ISB_SY);
++	if (root_irq) { g0345d_root_irq_stage(0x601U, iar); }
+ 	uint32_t intid = (uint32_t)iar & 0xFFFFFFU;/*V87_BEGIN*/ uint32_t irq_window = g0345d_irq_window_begin(state, iar);/*V87_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_iar(iar); }/*V85_END*/
+ 	/* Only 1020..1023 are special IDs; >=8192 may be an actual LPI. */
+ 	if (intid >= 1020U && intid <= 1023U) {
+@@ -2127,7 +2138,9 @@
+ 	if (intid == 27U) {
+ 		cdp->cpu_decrementer = -1;
+ 		INTERRUPT_MASKED_DEBUG_START(rtclock_intr, DBG_INTR_TYPE_TIMER);
+-		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_stage(0x10U); } /*V85_END*/rtclock_intr(TRUE);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x20U); }/*V85_END*/
++		if (root_irq) { g0345d_root_irq_stage(0x602U, intid); }
++		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_stage(0x10U); } /*V85_END*/rtclock_intr(TRUE);
++		if (root_irq) { g0345d_root_irq_stage(0x603U, intid); }/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x20U); }/*V85_END*/
+ 		INTERRUPT_MASKED_DEBUG_END();
+ 	} else if (intid >= 32U && cdp->interrupt_handler != NULL) {
+ 		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_stage(0x11U); } /*V85_END*/cdp->interrupt_handler(cdp->interrupt_target, cdp->interrupt_refCon,
+@@ -2148,14 +2161,17 @@
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 	__builtin_arm_isb(ISB_SY);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x30U); }/*V85_END*/
++	if (root_irq) { g0345d_root_irq_stage(0x604U, intid); }
+ 	if (intid == 27U && !first_timer && !g0345d_progress_active()) {
+ 		first_timer = 1;
+ 		g0345d_gic_value("TIMER EOI DONE", 1, 27);
+ 		g0345d_trace("V35 timer IRQ EOI returned");
+ 	}
+ 	g0345d_progress_irq_done(iar);
+-	entropy_collect();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x40U); }/*V85_END*/
+-	sleh_interrupt_handler_epilogue();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x50U); }/*V85_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_end(0x60U); }/*V85_END*//*V87_BEGIN*/ g0345d_irq_window_end(irq_window);/*V87_END*/
++	entropy_collect();
++	if (root_irq) { g0345d_root_irq_stage(0x605U, intid); }/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x40U); }/*V85_END*/
++	sleh_interrupt_handler_epilogue();
++	if (root_irq) { g0345d_root_irq_stage(0x606U, intid); }/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x50U); }/*V85_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_end(0x60U); }/*V85_END*//*V87_BEGIN*/ g0345d_irq_window_end(irq_window);/*V87_END*/
+ #if MACH_ASSERT
+ 	if (preemption_level != sleh_get_preemption_level()) {
+ 		panic("G0345D: IRQ changed preemption level");

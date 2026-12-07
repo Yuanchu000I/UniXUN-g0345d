@@ -1,0 +1,91 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V95", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V96", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -226,8 +226,8 @@
+ 	}
+ }
+ 
+-/* V95: read-only snapshots of the loader RAM disk at six boot boundaries.
+- * Run only on the boot CPU, after SecureDTInit and before secondary startup.
++/* V96: read-only snapshots of the loader RAM disk at seven boot boundaries.
++ * Run only on the boot CPU in arm_init, before secondary startup.
+  * Validate the DT range, both translations and the fixture header before reads.
+  * No allocation, display, cache maintenance, or page-table modification.
+  */
+@@ -236,7 +236,7 @@
+ static struct {
+     uint64_t base, sides;
+     uint32_t word, status;
+-} g0345d_rd_stages[6];
++} g0345d_rd_stages[7];
+ 
+ static int
+ g0345d_rd_dt_name_equal(const char *field, const char *name)
+@@ -352,12 +352,12 @@
+ __attribute__((noinline)) void
+ g0345d_rd_capture(boot_args *args, unsigned int stage)
+ {
+-    if (args == NULL || stage >= 6U || g0345d_rd_stages[stage].status) { return; }
++    if (args == NULL || stage >= 7U || g0345d_rd_stages[stage].status) { return; }
+     g0345d_rd_stages[stage].status = 1U;
+     DTEntry entry = NULL;
+     const void *property = NULL;
+     unsigned int length = 0;
+-    if (stage == 4U || stage == 5U) {
++    if (stage == 4U || stage == 5U || stage == 6U) {
+         if (!g0345d_rd_raw_ramdisk(args, &property, &length)) { return; }
+     } else if (SecureDTLookupEntry(NULL, "/chosen/memory-map", &entry) != kSuccess ||
+         SecureDTGetProperty(entry, "RAMDisk", &property, &length) != kSuccess ||
+@@ -407,15 +407,15 @@
+ __attribute__((noinline)) void
+ g0345d_rd_report(void)
+ {
+-    uint64_t flags = 0, words[6], bases[6];
+-    for (unsigned int i = 0; i < 6U; i++) {
++    uint64_t flags = 0, words[7], bases[7];
++    for (unsigned int i = 0; i < 7U; i++) {
+         uint32_t status = g0345d_rd_stages[i].status;
+         flags |= (uint64_t)status << (i * 8U);
+         words[i] = status == 5U ? g0345d_rd_stages[i].word : ~0ULL;
+         bases[i] = g0345d_rd_stages[i].base;
+     }
+-    /* Six status bytes and one identity bit. */
+-    if (bases[0] && bases[0] == bases[1] && bases[0] == bases[2] && bases[0] == bases[3] && bases[0] == bases[4] && bases[0] == bases[5]) { flags |= 1ULL << 48; }
++    /* Seven status bytes and one identity bit. */
++    if (bases[0] && bases[0] == bases[1] && bases[0] == bases[2] && bases[0] == bases[3] && bases[0] == bases[4] && bases[0] == bases[5] && bases[0] == bases[6]) { flags |= 1ULL << 56; }
+     g0345d_gic_value("RD PEINIT", words[3], 18);
+     g0345d_gic_value("RD EARLY", words[0], 7);
+     g0345d_gic_value("RD PREVM", words[1], 9);
+@@ -423,6 +423,7 @@
+     g0345d_gic_value("RD BASE", bases[0], 36);
+     g0345d_gic_value("RD FLAGS", flags, 37);
+     g0345d_gic_value("RD ARM", words[5], 39);
++    g0345d_gic_value("RD REBASE", words[6], 4);
+     g0345d_gic_value("RD PEENTRY", words[4], 8);
+ }
+ 
+@@ -717,6 +718,7 @@
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 
+ 	arm_slide_rebase_and_sign_image();
++	g0345d_rd_capture(args, 6U);
+ 	/* Diagnostic rebase_return: retained stores after the preceding operation. */
+ 	__asm__ volatile(
+ 	    "movz x9, #54912\n"
+@@ -1913,7 +1915,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V95 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V96 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

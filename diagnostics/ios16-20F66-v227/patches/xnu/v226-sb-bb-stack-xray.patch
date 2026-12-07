@@ -1,0 +1,375 @@
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2284,6 +2284,128 @@
+ 
+ extern void syscall_trace(struct arm_saved_state * regs);
+ 
++
++struct g226_snap_state g226_snap;
++
++static void *g226_sb_main_th = NULL;
++static void *g226_bb_main_th = NULL;
++static uint64_t g226_sb_last_ts = 0;
++static uint64_t g226_bb_last_ts = 0;
++
++static inline uint64_t
++g226_unslide(uint64_t addr, uint64_t sr)
++{
++    if (sr != 0 && addr >= 0x180000000ULL + sr && addr < 0x300000000ULL + sr) {
++        return addr - sr;
++    }
++    return addr;
++}
++
++static inline int
++g226_is_blocking_trap(int t)
++{
++    return (t == -31 || t == -32 || t == -47 || t == -48 ||
++            t == 305 || t == 363 || t == 374 || t == 515 || t == 516 || t == 240);
++}
++
++static void
++g226_note_svc(thread_t thread, arm_saved_state_t *state, int trap_no)
++{
++    extern struct g187_state g187_st;
++    extern struct g188_bb_state g188_bb;
++    extern struct g214_sbt_state g214_sbt;
++
++    int is_sb = 0, is_bb = 0;
++    if (g226_sb_main_th != NULL && thread == (thread_t)g226_sb_main_th) {
++        is_sb = 1;
++    } else if (g226_bb_main_th != NULL && thread == (thread_t)g226_bb_main_th) {
++        is_bb = 1;
++    } else if (g226_sb_main_th == NULL || g226_bb_main_th == NULL) {
++        int pid = pid_from_task(current_task());
++        if (pid > 1) {
++            if (g226_bb_main_th == NULL) {
++                uint32_t bpid = __atomic_load_n(&g188_bb.bb_pid, __ATOMIC_ACQUIRE);
++                if (bpid != 0 && bpid == (uint32_t)pid) {
++                    g226_bb_main_th = (void *)thread;
++                    is_bb = 1;
++                }
++            }
++            if (!is_bb && g226_sb_main_th == NULL) {
++                for (unsigned k = 0; k < 4U; k++) {
++                    uint32_t sp = __atomic_load_n(&g214_sbt.sb_pids[k], __ATOMIC_ACQUIRE);
++                    if (sp != 0 && sp == (uint32_t)pid) {
++                        g226_sb_main_th = (void *)thread;
++                        is_sb = 1;
++                        break;
++                    }
++                }
++                if (!is_sb) {
++                    for (unsigned k = 0; k < 16U; k++) {
++                        if (g187_st.live[k].pid == pid &&
++                            strncmp(g187_st.live[k].comm, "SpringBoard", 11) == 0) {
++                            g226_sb_main_th = (void *)thread;
++                            is_sb = 1;
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++    }
++    if (!is_sb && !is_bb) return;
++
++    uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
++    if (is_sb) {
++        __atomic_add_fetch(&g226_snap.sb_cnt, 1ULL, __ATOMIC_RELAXED);
++        __atomic_store_n(&g226_snap.sb_trap, (uint32_t)trap_no, __ATOMIC_RELAXED);
++        if (!g226_is_blocking_trap(trap_no) && (now - g226_sb_last_ts) < 2000000ULL) return;
++        g226_sb_last_ts = now;
++        uint64_t sr = (uint64_t)(int64_t)current_task()->task_shared_region_slide;
++        __atomic_store_n(&g226_snap.sb_sr, sr, __ATOMIC_RELAXED);
++        __atomic_store_n(&g226_snap.sb_pc, g226_unslide(get_saved_state_pc(state), sr), __ATOMIC_RELAXED);
++        __atomic_store_n(&g226_snap.sb_lr, g226_unslide(get_saved_state_lr(state), sr), __ATOMIC_RELAXED);
++        uint64_t fp = get_saved_state_reg(state, 29);
++        for (unsigned i = 0; i < 6U; i++) {
++            uint64_t fr[2] = {0, 0};
++            if (fp == 0 || (fp & 7ULL) != 0 || fp >= 0x800000000000ULL) {
++                __atomic_store_n(&g226_snap.sb_f[i], 0ULL, __ATOMIC_RELAXED);
++                continue;
++            }
++            if (copyin((user_addr_t)fp, fr, sizeof(fr)) != 0) {
++                __atomic_store_n(&g226_snap.sb_f[i], 0ULL, __ATOMIC_RELAXED);
++                fp = 0;
++                continue;
++            }
++            __atomic_store_n(&g226_snap.sb_f[i], g226_unslide(fr[1], sr), __ATOMIC_RELAXED);
++            fp = (fr[0] > fp) ? fr[0] : 0;
++        }
++    } else {
++        __atomic_add_fetch(&g226_snap.bb_cnt, 1ULL, __ATOMIC_RELAXED);
++        __atomic_store_n(&g226_snap.bb_trap, (uint32_t)trap_no, __ATOMIC_RELAXED);
++        if (!g226_is_blocking_trap(trap_no) && (now - g226_bb_last_ts) < 2000000ULL) return;
++        g226_bb_last_ts = now;
++        uint64_t sr = (uint64_t)(int64_t)current_task()->task_shared_region_slide;
++        __atomic_store_n(&g226_snap.bb_sr, sr, __ATOMIC_RELAXED);
++        __atomic_store_n(&g226_snap.bb_pc, g226_unslide(get_saved_state_pc(state), sr), __ATOMIC_RELAXED);
++        __atomic_store_n(&g226_snap.bb_lr, g226_unslide(get_saved_state_lr(state), sr), __ATOMIC_RELAXED);
++        uint64_t fp = get_saved_state_reg(state, 29);
++        for (unsigned i = 0; i < 4U; i++) {
++            uint64_t fr[2] = {0, 0};
++            if (fp == 0 || (fp & 7ULL) != 0 || fp >= 0x800000000000ULL) {
++                __atomic_store_n(&g226_snap.bb_f[i], 0ULL, __ATOMIC_RELAXED);
++                continue;
++            }
++            if (copyin((user_addr_t)fp, fr, sizeof(fr)) != 0) {
++                __atomic_store_n(&g226_snap.bb_f[i], 0ULL, __ATOMIC_RELAXED);
++                fp = 0;
++                continue;
++            }
++            __atomic_store_n(&g226_snap.bb_f[i], g226_unslide(fr[1], sr), __ATOMIC_RELAXED);
++            fp = (fr[0] > fp) ? fr[0] : 0;
++        }
++    }
++}
++
+ static void
+ handle_svc(arm_saved_state_t *state)
+ {
+@@ -2306,6 +2428,7 @@
+ 	}
+ 
+ 	mach_kauth_cred_thread_update();
++	g226_note_svc(thread, state, trap_no);
+ 
+ 	if (trap_no < 0) {
+ 		switch (trap_no) {
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -2623,6 +2623,68 @@
+ extern struct g225_diag_state g225_diag;
+ }
+ 
++
++extern "C" {
++struct g226_snap_state {
++    volatile uint64_t sb_cnt;
++    volatile uint32_t sb_trap;
++    volatile uint32_t bb_trap;
++    volatile uint64_t sb_sr;
++    volatile uint64_t sb_pc;
++    volatile uint64_t sb_lr;
++    volatile uint64_t sb_f[6];
++    volatile uint64_t bb_cnt;
++    volatile uint64_t bb_sr;
++    volatile uint64_t bb_pc;
++    volatile uint64_t bb_lr;
++    volatile uint64_t bb_f[4];
++    volatile uint64_t top_miss_cnt;
++    char top_miss_name[32];
++};
++extern struct g226_snap_state g226_snap;
++}
++
++static struct {
++    char name[24];
++    uint32_t cnt;
++} g226_miss_tab[16];
++
++static void
++g226_track_top_miss(const char *cname, int is_bb)
++{
++    if (!cname || !cname[0]) return;
++    char key[24] = {0};
++    key[0] = is_bb ? 'B' : 'S';
++    key[1] = ':';
++    for (int i = 0; cname[i] && i < 20; i++) key[2 + i] = cname[i];
++    uint32_t best_c = 0;
++    int best_i = -1;
++    for (int i = 0; i < 16; i++) {
++        if (g226_miss_tab[i].cnt == 0) {
++            memcpy(g226_miss_tab[i].name, key, sizeof(key));
++            g226_miss_tab[i].cnt = 1;
++            if (1U > best_c) { best_c = 1U; best_i = i; }
++            break;
++        }
++        if (strncmp(g226_miss_tab[i].name, key, 23) == 0) {
++            g226_miss_tab[i].cnt++;
++            if (g226_miss_tab[i].cnt > best_c) { best_c = g226_miss_tab[i].cnt; best_i = i; }
++            break;
++        }
++    }
++    for (int i = 0; i < 16; i++) {
++        if (g226_miss_tab[i].cnt > best_c) {
++            best_c = g226_miss_tab[i].cnt;
++            best_i = i;
++        }
++    }
++    if (best_i >= 0 && best_c > __atomic_load_n(&g226_snap.top_miss_cnt, __ATOMIC_RELAXED)) {
++        __atomic_store_n(&g226_snap.top_miss_cnt, (uint64_t)best_c, __ATOMIC_RELAXED);
++        memcpy(g226_snap.top_miss_name, g226_miss_tab[best_i].name, 24);
++        g226_snap.top_miss_name[24] = 0;
++    }
++}
++
+ static void
+ g225_note_iomiss(OSDictionary *dict)
+ {
+@@ -2643,6 +2705,7 @@
+     if (!cname || !cname[0]) cname = "?";
+ 
+     __atomic_add_fetch(&g225_diag.iomiss_cnt, 1ULL, __ATOMIC_RELAXED);
++    g226_track_top_miss(cname, is_bb);
+     /* Avoid duplicate entries already present in iomiss_buf */
+     size_t clen = strlen(cname);
+     if (clen > 16U) clen = 16U;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1934,7 +1934,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V225 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V226 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -313,6 +313,24 @@
+ };
+ extern struct g225_diag_state g225_diag;
+ 
++struct g226_snap_state {
++    volatile uint64_t sb_cnt;
++    volatile uint32_t sb_trap;
++    volatile uint32_t bb_trap;
++    volatile uint64_t sb_sr;
++    volatile uint64_t sb_pc;
++    volatile uint64_t sb_lr;
++    volatile uint64_t sb_f[6];
++    volatile uint64_t bb_cnt;
++    volatile uint64_t bb_sr;
++    volatile uint64_t bb_pc;
++    volatile uint64_t bb_lr;
++    volatile uint64_t bb_f[4];
++    volatile uint64_t top_miss_cnt;
++    char top_miss_name[32];
++};
++extern struct g226_snap_state g226_snap;
++
+ static void
+ g188_render_slice(const char *prefix, const char *src, unsigned offset, unsigned cell)
+ {
+@@ -451,8 +469,7 @@
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+     if (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) > 0ULL) {
+-        /* Live iOS 16.5 pixels are on screen! Only update compact 2-row top status bar (rows 0..63). */
+-        g104_progress_cell("V225 LIVE", 225, 0);
++        g104_progress_cell("V226 LIVE", 226, 0);
+         g104_progress_cell("SW/BLIT",
+             (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) << 32) |
+             (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+@@ -460,67 +477,37 @@
+         g104_progress_cell("NZ/PX", __atomic_load_n(&g224_blit.surf_nz_px, __ATOMIC_ACQUIRE), 3);
+         return;
+     }
+-    g104_progress_cell("V225 SCAN", 225, 0);
+-    g104_progress_cell("FB CALL/SW",
+-        (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+-    g104_progress_cell("PWR/NTFY", __atomic_load_n(&g225_diag.pwr_ntfy, __ATOMIC_ACQUIRE), 2);
+-    g104_progress_cell("SW ID/S1", __atomic_load_n(&g189_fb.fb_swap_w0, __ATOMIC_ACQUIRE), 3);
+-    g104_progress_cell("SW S0/MSK", __atomic_load_n(&g189_fb.fb_swap_w1, __ATOMIC_ACQUIRE), 4);
+-    {
+-        uint64_t tr = __atomic_load_n(&g214_sbt.trap_cnt, __ATOMIC_ACQUIRE);
+-        uint64_t ab = (uint64_t)__atomic_load_n(&g211_sb.abrt_cnt, __ATOMIC_ACQUIRE);
+-        uint64_t sv = __atomic_load_n(&g198_segv.segv_cnt, __ATOMIC_ACQUIRE);
+-        g104_progress_cell("SB T/A/S/N",
+-            ((tr & 0xffffULL) << 48) | ((ab & 0xffffULL) << 32) |
+-            ((sv & 0xffffULL) << 16) | ((uint64_t)(uint32_t)nprocs & 0xffffULL), 5);
+-    }
+-    g104_progress_cell("SURF N/NZ", __atomic_load_n(&g225_diag.surf_cnt_nz, __ATOMIC_ACQUIRE), 6);
+-    {
+-        uint64_t runs = __atomic_load_n(&g225_diag.scan_runs, __ATOMIC_ACQUIRE);
+-        uint64_t cb = __atomic_load_n(&g225_diag.scan_cap_best, __ATOMIC_ACQUIRE);
+-        g104_progress_cell("SCAN/BEST",
+-            ((runs & 0xffffULL) << 48) | (((cb >> 32) & 0xffffULL) << 32) |
+-            (cb & 0xffffffffULL), 7);
+-    }
+-    g104_progress_cell("BEST W/H", __atomic_load_n(&g225_diag.best_wh, __ATOMIC_ACQUIRE), 8);
+-    g104_progress_cell("BPR/FMT", __atomic_load_n(&g225_diag.best_bpr_fmt, __ATOMIC_ACQUIRE), 9);
+-    g104_progress_cell("NZ/PX", __atomic_load_n(&g225_diag.best_nz_px, __ATOMIC_ACQUIRE), 10);
+-    {
+-        uint64_t a_reg = __atomic_load_n(&g204_aks.aks_reg, __ATOMIC_ACQUIRE);
+-        uint64_t a_opn = __atomic_load_n(&g204_aks.aks_opens, __ATOMIC_ACQUIRE);
+-        uint64_t a_cal = __atomic_load_n(&g204_aks.aks_calls, __ATOMIC_ACQUIRE);
+-        g104_progress_cell("AKS R/O/C",
+-            ((a_reg & 0xffffULL) << 48) | ((a_opn & 0xffffULL) << 32) | (a_cal & 0xffffffffULL), 11);
+-    }
+-    g104_progress_cell("BLIT ST/C",
+-        (__atomic_load_n(&g224_blit.stage, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g224_blit.surf_cap_id, __ATOMIC_ACQUIRE) & 0xffffffffULL), 12);
+-    g104_progress_cell("IOMISS N", __atomic_load_n(&g225_diag.iomiss_cnt, __ATOMIC_ACQUIRE), 13);
+-    g188_render_slice("M1:", g225_diag.iomiss_buf, 0, 14);
+-    g188_render_slice("M2:", g225_diag.iomiss_buf, 30, 15);
+-    g188_render_slice("B1:", g187_st.bad_list, 0, 16);
+-    g188_render_slice("B2:", g188_bb.bad_list2, 0, 17);
+-    if (g211_sb.cf_msg[0] || g214_sbt.trap_msg[0] || g211_sb.sb_stderr[0]) {
+-        const char *src = g211_sb.cf_msg[0] ? g211_sb.cf_msg :
+-            (g214_sbt.trap_msg[0] ? g214_sbt.trap_msg : g211_sb.sb_stderr);
+-        for (unsigned j = 0; j < 2U; j++) {
+-            char line[34];
+-            unsigned k = 0;
+-            unsigned base = j * 33U;
+-            for (; k < 33U; k++) {
+-                char c = src[base + k];
+-                if (!c) break;
+-                line[k] = (c >= 32 && c <= 126) ? c : ' ';
+-            }
+-            line[k] = 0;
+-            if (!os_atomic_load(&g104_fault_claim, acquire)) {
+-                g0345d_batch_cell(line, 18U + j);
+-            }
+-        }
++    g104_progress_cell("V226 XRAY", 226, 0);
++    g104_progress_cell("SB CNT/TR",
++        (__atomic_load_n(&g226_snap.sb_cnt, __ATOMIC_ACQUIRE) << 32) |
++        ((uint64_t)__atomic_load_n(&g226_snap.sb_trap, __ATOMIC_ACQUIRE)), 1);
++    g104_progress_cell("SB PC", __atomic_load_n(&g226_snap.sb_pc, __ATOMIC_ACQUIRE), 2);
++    g104_progress_cell("SB LR", __atomic_load_n(&g226_snap.sb_lr, __ATOMIC_ACQUIRE), 3);
++    g104_progress_cell("SB F1", __atomic_load_n(&g226_snap.sb_f[0], __ATOMIC_ACQUIRE), 4);
++    g104_progress_cell("SB F2", __atomic_load_n(&g226_snap.sb_f[1], __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("SB F3", __atomic_load_n(&g226_snap.sb_f[2], __ATOMIC_ACQUIRE), 6);
++    g104_progress_cell("SB F4", __atomic_load_n(&g226_snap.sb_f[3], __ATOMIC_ACQUIRE), 7);
++    g104_progress_cell("SB F5", __atomic_load_n(&g226_snap.sb_f[4], __ATOMIC_ACQUIRE), 8);
++    g104_progress_cell("SB F6", __atomic_load_n(&g226_snap.sb_f[5], __ATOMIC_ACQUIRE), 9);
++    g104_progress_cell("BB CNT/TR",
++        (__atomic_load_n(&g226_snap.bb_cnt, __ATOMIC_ACQUIRE) << 32) |
++        ((uint64_t)__atomic_load_n(&g226_snap.bb_trap, __ATOMIC_ACQUIRE)), 10);
++    g104_progress_cell("BB PC", __atomic_load_n(&g226_snap.bb_pc, __ATOMIC_ACQUIRE), 11);
++    g104_progress_cell("BB LR", __atomic_load_n(&g226_snap.bb_lr, __ATOMIC_ACQUIRE), 12);
++    g104_progress_cell("BB F1", __atomic_load_n(&g226_snap.bb_f[0], __ATOMIC_ACQUIRE), 13);
++    g104_progress_cell("BB F2", __atomic_load_n(&g226_snap.bb_f[1], __ATOMIC_ACQUIRE), 14);
++    g104_progress_cell("BB F3", __atomic_load_n(&g226_snap.bb_f[2], __ATOMIC_ACQUIRE), 15);
++    g104_progress_cell("SB SR/MH",
++        ((__atomic_load_n(&g226_snap.sb_sr, __ATOMIC_ACQUIRE) >> 12) << 32) |
++        ((__atomic_load_n(&g187_st.sb_mh, __ATOMIC_ACQUIRE) >> 12) & 0xffffffffULL), 16);
++    g104_progress_cell("MISS T/C",
++        (__atomic_load_n(&g226_snap.top_miss_cnt, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g225_diag.iomiss_cnt, __ATOMIC_ACQUIRE) & 0xffffffffULL), 17);
++    g188_render_slice("TM:", g226_snap.top_miss_name, 0, 18);
++    if (g190_exc.bb_stderr[0]) {
++        g188_render_slice("BE:", g190_exc.bb_stderr, 0, 19);
+     } else {
+-        g188_render_slice("SO:", g187_st.sb_open, 0, 18);
+-        g188_render_slice("BO:", g188_bb.bb_open, 0, 19);
++        g188_render_slice("SO:", g187_st.sb_open, 0, 19);
+     }
+     g104_progress_cell("IRQ N", g103.irq_n, 26);
+     g104_progress_cell("IRQ IAR", g103.iar, 27);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V225 SCAN", 0);
++		g0345d_batch_cell("G0345D XNU V226 XRAY", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

@@ -1,0 +1,473 @@
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -466,8 +466,11 @@
+ 	int64_t                 aslr_section_offset = 0;
+ 	kern_return_t           kret;
+ 	unsigned int            pmap_flags = 0;
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x10U, 0);
++	}
+ 	if (os_add_overflow(file_offset, macho_size, &total_size) ||
+ 	    total_size > file_size) {
+ 		return LOAD_BADMACHO;
+ 	}
+@@ -497,17 +500,29 @@
+ 		}
+ 	}
+ #endif /* XNU_TARGET_OS_OSX && _POSIX_SPAWN_FORCE_4K_PAGES && PMAP_CREATE_FORCE_4K_PAGE */
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x11U, pmap_flags);
++	}
+ 	pmap = pmap_create_options(get_task_ledger(ledger_task),
+ 	    (vm_map_size_t) 0,
+ 	    pmap_flags);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x12U, pmap != NULL);
++	}
+ 	if (pmap == NULL) {
+ 		return LOAD_RESOURCE;
++	}
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x13U, 0);
+ 	}
+ 	map = vm_map_create_options(pmap, 0,
+ 	    vm_compute_max_offset(result->is_64bit_addr),
+ 	    VM_MAP_CREATE_PAGEABLE);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x14U, map != VM_MAP_NULL);
++	}
+ 
+ #if defined(__arm64__)
+ 	if (result->is_64bit_addr) {
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+@@ -549,21 +564,48 @@
+ 	/*
+ 	 * Compute a random offset for ASLR, and an independent random offset for dyld.
+ 	 */
+ 	if (!(imgp->ip_flags & IMGPF_DISABLE_ASLR)) {
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x15U, 0);
++		}
+ 		vm_map_get_max_aslr_slide_section(map, &aslr_section_offset, &aslr_section_size);
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x16U, (uint64_t)aslr_section_offset);
++		}
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x17U, 0);
++		}
+ 		aslr_section_offset = (random() % aslr_section_offset) * aslr_section_size;
+-
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x18U, (uint64_t)aslr_section_offset);
++		}
++
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x19U, 0);
++		}
+ 		aslr_page_offset = random();
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x1aU, (uint64_t)aslr_page_offset);
++		}
+ 		aslr_page_offset = (aslr_page_offset % (vm_map_get_max_aslr_slide_pages(map) - 1)) + 1;
+ 		aslr_page_offset <<= vm_map_page_shift(map);
+ 
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x1bU, 0);
++		}
+ 		dyld_aslr_page_offset = random();
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x1cU, (uint64_t)dyld_aslr_page_offset);
++		}
+ 		dyld_aslr_page_offset = (dyld_aslr_page_offset %
+ 		    (vm_map_get_max_loader_aslr_slide_pages(map) - 1)) + 1;
+ 		dyld_aslr_page_offset <<= vm_map_page_shift(map);
+ 
+ 		aslr_page_offset += aslr_section_offset;
++	}
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x1dU, vm_map_page_shift(map));
+ 	}
+ 	if (vm_map_page_shift(map) < (int)PAGE_SHIFT) {
+ 		DEBUG4K_LOAD("slide=0x%llx dyld_slide=0x%llx\n", aslr_page_offset, dyld_aslr_page_offset);
+ 	}
+@@ -579,14 +621,26 @@
+ 	 */
+ 	result->is_64bit_addr = ((imgp->ip_flags & IMGPF_IS_64BIT_ADDR) == IMGPF_IS_64BIT_ADDR);
+ 	result->is_64bit_data = ((imgp->ip_flags & IMGPF_IS_64BIT_DATA) == IMGPF_IS_64BIT_DATA);
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x20U, 0);
++	}
+ 	lret = parse_machfile(vp, map, thread, header, file_offset, macho_size,
+ 	    0, aslr_page_offset, dyld_aslr_page_offset, result,
+ 	    NULL, imgp);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x21U, (uint64_t)(int64_t)lret);
++	}
+ 
+ 	if (lret != LOAD_SUCCESS) {
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x22U, (uint64_t)(int64_t)lret);
++		}
+ 		vm_map_deallocate(map); /* will lose pmap reference too */
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x23U, (uint64_t)(int64_t)lret);
++		}
+ 		return lret;
+ 	}
+ 
+ #if __x86_64__
+@@ -618,8 +672,11 @@
+ 
+ 	/*
+ 	 * Check to see if the page zero is enforced by the map->min_offset.
+ 	 */
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x24U, 0);
++	}
+ 	if (enforce_hard_pagezero &&
+ 	    (vm_map_has_hard_pagezero(map, 0x1000) == FALSE)) {
+ #if __arm64__
+ 		if (
+@@ -635,24 +692,42 @@
+ 			 */
+ 		} else
+ #endif /* __arm64__ */
+ 		{
++			if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++				g0345d_userland_stage(0x22U, (uint64_t)(int64_t)LOAD_BADMACHO);
++			}
+ 			vm_map_deallocate(map); /* will lose pmap reference too */
++			if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++				g0345d_userland_stage(0x23U, (uint64_t)(int64_t)LOAD_BADMACHO);
++			}
+ 			return LOAD_BADMACHO;
+ 		}
+ 	}
+ 
+ #if __arm64__
+ 	if (enforce_hard_pagezero && result->is_64bit_addr && (header->cputype == CPU_TYPE_ARM64)) {
+ 		/* 64 bit ARM binary must have "hard page zero" of 4GB to cover the lower 32 bit address space */
+ 		if (vm_map_has_hard_pagezero(map, 0x100000000) == FALSE) {
++			if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++				g0345d_userland_stage(0x22U, (uint64_t)(int64_t)LOAD_BADMACHO);
++			}
+ 			vm_map_deallocate(map); /* will lose pmap reference too */
++			if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++				g0345d_userland_stage(0x23U, (uint64_t)(int64_t)LOAD_BADMACHO);
++			}
+ 			return LOAD_BADMACHO;
+ 		}
+ 	}
+ #endif
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x25U, 0);
++	}
+ 	vm_commit_pagezero_status(map);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x26U, 0);
++	}
+ 
+ 	/*
+ 	 * If this is an exec, then we are going to destroy the old
+ 	 * task, and it's correct to halt it; if it's spawn, the
+@@ -678,24 +753,54 @@
+ 		 * Finally, clean up any lingering workqueue data structures
+ 		 * that may have been left behind by the workqueue threads
+ 		 * as they exited (and then clean up the work queue itself).
+ 		 */
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x27U, 0);
++		}
+ 		kret = task_start_halt(task);
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x28U, (uint64_t)(int64_t)kret);
++		}
+ 		if (kret != KERN_SUCCESS) {
++			if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++				g0345d_userland_stage(0x22U, (uint64_t)(int64_t)LOAD_FAILURE);
++			}
+ 			vm_map_deallocate(map); /* will lose pmap reference too */
++			if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++				g0345d_userland_stage(0x23U, (uint64_t)(int64_t)LOAD_FAILURE);
++			}
+ 			return LOAD_FAILURE;
++		}
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x29U, 0);
+ 		}
+ 		proc_transcommit(p, 0);
+ 		workq_mark_exiting(p);
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x2aU, 0);
++		}
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x2bU, 0);
++		}
+ 		task_complete_halt(task);
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x2cU, 0);
++		}
+ 		workq_exit(p);
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x2dU, 0);
++		}
+ 
+ 		/*
+ 		 * Roll up accounting info to new task. The roll up is done after
+ 		 * task_complete_halt to make sure the thread accounting info is
+ 		 * rolled up to current_task.
+ 		 */
+ 		task_rollup_accounting_info(get_threadtask(thread), task);
++		if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++			g0345d_userland_stage(0x2eU, 0);
++		}
+ 	}
+ 	*mapp = map;
+ 
+ #if __has_feature(ptrauth_calls) && defined(XNU_TARGET_OS_OSX)
+@@ -716,8 +821,11 @@
+ #endif /* CONFIG_ROSETTA */
+ #endif /* __has_feature(ptrauth_calls) && defined(XNU_TARGET_OS_OSX) */
+ 
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x2fU, 0);
++	}
+ 	return LOAD_SUCCESS;
+ }
+ 
+ int macho_printf = 0;
+@@ -810,8 +918,11 @@
+ 	effective_page_mask = vm_map_page_mask(map);
+ 	effective_page_size = vm_map_page_size(map);
+ #endif /* __arm64__ */
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x30U, (uint64_t)depth);
++	}
+ 	if (header->magic == MH_MAGIC_64 ||
+ 	    header->magic == MH_CIGAM_64) {
+ 		mach_header_sz = sizeof(struct mach_header_64);
+ 	}
+@@ -893,9 +1004,15 @@
+ 
+ 	/*
+ 	 *	Get the pager for the file.
+ 	 */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x31U, 0);
++	}
+ 	control = ubc_getobject(vp, UBC_FLAGS_NONE);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x32U, control != NULL);
++	}
+ 
+ 	/* ensure header + sizeofcmds falls within the file */
+ 	if (os_add_overflow(mach_header_sz, header->sizeofcmds, &cmds_size) ||
+ 	    (off_t)cmds_size > macho_size ||
+@@ -906,15 +1023,27 @@
+ 
+ 	/*
+ 	 * Map the load commands into kernel memory.
+ 	 */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x33U, alloc_size);
++	}
+ 	addr = kalloc_data(alloc_size, Z_WAITOK);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x34U, addr != NULL);
++	}
+ 	if (addr == NULL) {
+ 		return LOAD_NOSPACE;
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x35U, alloc_size);
++	}
+ 	error = vn_rdwr(UIO_READ, vp, addr, (int)alloc_size, file_offset,
+ 	    UIO_SYSSPACE, 0, vfs_context_ucred(imgp->ip_vfs_context), &resid, p);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x36U, (uint64_t)(int64_t)error);
++	}
+ 	if (error) {
+ 		kfree_data(addr, alloc_size);
+ 		return LOAD_IOERROR;
+ 	}
+@@ -943,8 +1072,11 @@
+ 	}
+ #endif
+ 
+ 	for (pass = 0; pass <= 3; pass++) {
++		if (p->p_pid == 1) {
++			g0345d_userland_stage(0x38U + pass, (uint64_t)depth);
++		}
+ 		if (pass == 1) {
+ #if __arm64__
+ 			boolean_t       is_pie;
+ 			int64_t         adjust;
+@@ -1084,8 +1216,14 @@
+ 			 * Note that each load command implementation is expected to validate
+ 			 * that lcp->cmdsize is large enough to fit its specific struct type
+ 			 * before dereferencing fields not covered by struct load_command.
+ 			 */
++			boolean_t g0345d_command_probe = p->p_pid == 1 &&
++			    ((pass == 1 && (lcp->cmd == LC_UNIXTHREAD || lcp->cmd == LC_MAIN || lcp->cmd == LC_CODE_SIGNATURE)) ||
++			    (pass == 2 && (lcp->cmd == LC_SEGMENT || lcp->cmd == LC_SEGMENT_64)));
++			if (g0345d_command_probe) {
++				g0345d_userland_stage(0x40U, ((uint64_t)depth << 56) | ((uint64_t)pass << 48) | ((uint64_t)(header->ncmds - ncmds - 1) << 32) | lcp->cmd);
++			}
+ 			switch (lcp->cmd) {
+ 			case LC_SEGMENT: {
+ 				struct segment_command *scp = (struct segment_command *) lcp;
+ 				if (scp->cmdsize < sizeof(*scp)) {
+@@ -1284,8 +1422,11 @@
+ 				/* pager -> uip ->
+ 				 *  load signatures & store in uip
+ 				 *  set VM object "signed_pages"
+ 				 */
++				if (p->p_pid == 1) {
++					g0345d_userland_stage(0x42U, (uint64_t)depth);
++				}
+ 				ret = load_code_signature(
+ 					(struct linkedit_data_command *) lcp,
+ 					vp,
+ 					file_offset,
+@@ -1293,8 +1434,11 @@
+ 					header->cputype,
+ 					header->cpusubtype,
+ 					result,
+ 					imgp);
++				if (p->p_pid == 1) {
++					g0345d_userland_stage(0x43U, (uint64_t)(int64_t)ret);
++				}
+ 				if (ret != LOAD_SUCCESS) {
+ 					printf("proc %d: load code signature error %d "
+ 					    "for file \"%s\"\n",
+ 					    proc_getpid(p), ret, vp->v_name);
+@@ -1320,14 +1464,20 @@
+ 
+ 					while (off < alloc_size && ret == LOAD_SUCCESS) {
+ 						tainted = CS_VALIDATE_TAINTED;
+ 
++						if (p->p_pid == 1) {
++							g0345d_userland_stage(0x44U, off);
++						}
+ 						valid = cs_validate_range(vp,
+ 						    NULL,
+ 						    file_offset + off,
+ 						    (const void *)((uintptr_t)addr + off),
+ 						    MIN(PAGE_SIZE, cmds_size),
+ 						    &tainted);
++						if (p->p_pid == 1) {
++							g0345d_userland_stage(0x45U, ((uint64_t)tainted << 1) | (valid != FALSE));
++						}
+ 						if (!valid || (tainted & CS_VALIDATE_TAINTED)) {
+ 							if (cs_debug) {
+ 								printf("CODE SIGNING: %s[%d]: invalid initial page at offset %lld validated:%d tainted:%d csflags:0x%x\n",
+ 								    vp->v_name, proc_getpid(p), (long long)(file_offset + off), valid, tainted, result->csflags);
+@@ -1448,8 +1598,11 @@
+ 				/* Other commands are ignored by the kernel */
+ 				ret = LOAD_SUCCESS;
+ 				break;
+ 			}
++			if (g0345d_command_probe) {
++				g0345d_userland_stage(0x41U, (uint64_t)(int64_t)ret);
++			}
+ 			if (ret != LOAD_SUCCESS) {
+ 				break;
+ 			}
+ 		}
+@@ -1457,8 +1610,11 @@
+ 			break;
+ 		}
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x48U, (uint64_t)(int64_t)ret);
++	}
+ 	if (ret == LOAD_SUCCESS) {
+ 		if (!got_code_signatures && cs_process_global_enforcement()) {
+ 			ret = LOAD_FAILURE;
+ 		}
+@@ -1516,9 +1672,15 @@
+ 	if (ret == LOAD_BADMACHO && found_xhdr) {
+ 		ret = LOAD_BADMACHO_UPX;
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x49U, (uint64_t)(int64_t)ret);
++	}
+ 	kfree_data(addr, alloc_size);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x4aU, (uint64_t)(int64_t)ret);
++	}
+ 
+ 	return ret;
+ }
+ 
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V47", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V50", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V47 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V50 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+@@ -1829,16 +1829,21 @@
+ 		g0345d_gic_value("LOAD STAGE", first, 18);
+ 	} else if (stage == 2U) {
+ 		g0345d_gic_value("LOAD ALLOC", first, 18);
+ 		g0345d_gic_value("LOAD MAP", second, 19);
+-	} else if (stage == 0xfffffffeU || stage == 0xfffffffdU) {
+-		g0345d_gic_value("LOAD TRY", (uint64_t)stage, 18);
++	} else if (stage == 4U || stage == 0xfffffffeU || stage == 0xfffffffdU) {
++		uint64_t candidate = stage == 4U ? first : (uint64_t)stage;
++		g0345d_gic_value("LOAD TRY", candidate, 18);
++		g0345d_gic_value("LOAD RC", (candidate << 32) | 0xffffffffULL, 19);
++		g0345d_gic_value("EXEC STEP", 0, 16);
++		g0345d_gic_value("MACH CMD", 0, 17);
++		g0345d_gic_value("DYLD LOOKUP", 0xffffffffffffffffULL, 30);
++		g0345d_gic_value("DYLD PARSE", 0xffffffffffffffffULL, 31);
++		g0345d_gic_value("MACH LOAD", 0xffffffffffffffffULL, 32);
+ 	} else if (stage == 3U || stage == 5U) {
+ 		/* High 32 bits are candidate ID; low 32 bits are errno. */
+ 		first = (first << 32) | (second & 0xffffffffULL);
+ 		g0345d_gic_value("LOAD RC", first, 19);
+-	} else if (stage == 4U) {
+-		g0345d_gic_value("LOAD TRY", first, 18);
+ 	}
+ }
+ 
+ /* V46: retain V45 ENOEXEC stages and show the unclaimed candidate header.
+@@ -1868,8 +1873,11 @@
+ void g0345d_userland_stage(unsigned int, uint64_t);
+ __attribute__((noinline)) void
+ g0345d_userland_stage(unsigned int stage, uint64_t value)
+ {
++	if (stage == 0x40U) {
++		g0345d_gic_value("MACH CMD", value, 17);
++	}
+ 	uint64_t encoded = ((uint64_t)stage << 32) | (value & 0xffffffffULL);
+ 	g0345d_gic_value("EXEC STEP", encoded, 16);
+ 	if (stage == 5U) {
+ 		g0345d_gic_value("DYLD LOOKUP", value, 30);

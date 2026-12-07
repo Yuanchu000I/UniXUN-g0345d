@@ -1,0 +1,399 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V186 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V187 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+@@ -1884,6 +1884,126 @@
+ };
+ struct g186_child_state g186_child;
+ 
++/* V187: bounded live daemon roster, distinct bad-exit list, and userland BRK trap state. */
++struct g187_live_slot {
++    int32_t pid;
++    uint32_t reserved;
++    uint64_t mh;
++    char comm[16];
++};
++
++struct g187_state {
++    volatile uint32_t live_busy;
++    volatile uint32_t bad_busy;
++    volatile uint64_t sb_mh;
++    volatile uint64_t trap_cnt;
++    volatile uint32_t trap_claim;
++    volatile uint32_t trap_pid;
++    volatile uint64_t trap_pc;
++    volatile uint64_t trap_lr;
++    volatile uint64_t trap_esr;
++    volatile uint64_t trap_x0;
++    volatile uint64_t trap_x1;
++    volatile uint64_t trap_x8;
++    volatile uint64_t trap_sr_slide;
++    struct g187_live_slot live[16];
++    char bad_list[34];
++    char sb_open[34];
++};
++struct g187_state g187_st;
++
++void g187_note_mh(proc_t p, uint64_t mh);
++void g187_note_sb_open(proc_t p, const char *path, int err);
++
++static void
++g187_live_update(int32_t pid, const char *comm, uint64_t mh)
++{
++    if (pid <= 0) return;
++    while (__atomic_exchange_n(&g187_st.live_busy, 1U, __ATOMIC_ACQUIRE)) {}
++    int slot = -1;
++    for (int i = 0; i < 16; i++) {
++        if (g187_st.live[i].pid == pid) { slot = i; break; }
++        if (slot < 0 && g187_st.live[i].pid == 0) { slot = i; }
++    }
++    if (slot >= 0) {
++        g187_st.live[slot].pid = pid;
++        if (mh != 0) g187_st.live[slot].mh = mh;
++        if (comm != NULL && comm[0] != 0) {
++            bzero(g187_st.live[slot].comm, sizeof(g187_st.live[slot].comm));
++            strlcpy(g187_st.live[slot].comm, comm, sizeof(g187_st.live[slot].comm));
++        }
++        if (g187_st.live[slot].mh != 0 &&
++            strncmp(g187_st.live[slot].comm, "SpringBoard", 11) == 0 &&
++            __atomic_load_n(&g187_st.sb_mh, __ATOMIC_RELAXED) == 0) {
++            __atomic_store_n(&g187_st.sb_mh, g187_st.live[slot].mh, __ATOMIC_RELEASE);
++        }
++    }
++    __atomic_store_n(&g187_st.live_busy, 0U, __ATOMIC_RELEASE);
++}
++
++static void
++g187_live_remove(int32_t pid)
++{
++    if (pid <= 0) return;
++    while (__atomic_exchange_n(&g187_st.live_busy, 1U, __ATOMIC_ACQUIRE)) {}
++    for (int i = 0; i < 16; i++) {
++        if (g187_st.live[i].pid == pid) {
++            g187_st.live[i].pid = 0;
++            g187_st.live[i].mh = 0;
++            bzero(g187_st.live[i].comm, sizeof(g187_st.live[i].comm));
++            break;
++        }
++    }
++    __atomic_store_n(&g187_st.live_busy, 0U, __ATOMIC_RELEASE);
++}
++
++static void
++g187_bad_record(const char *comm, int rv)
++{
++    if (!comm || !comm[0]) return;
++    char tag[24];
++    bzero(tag, sizeof(tag));
++    snprintf(tag, sizeof(tag), "%.10s:%X", comm, (unsigned)rv);
++    while (__atomic_exchange_n(&g187_st.bad_busy, 1U, __ATOMIC_ACQUIRE)) {}
++    /* Deduplicate by checking if comm prefix already in bad_list */
++    char needle[12];
++    bzero(needle, sizeof(needle));
++    strlcpy(needle, comm, sizeof(needle));
++    if (strnstr(g187_st.bad_list, needle, sizeof(g187_st.bad_list)) == NULL) {
++        size_t cur = strnlen(g187_st.bad_list, 33);
++        if (cur > 0 && cur < 32) {
++            g187_st.bad_list[cur++] = ' ';
++            g187_st.bad_list[cur] = 0;
++        }
++        if (cur < 33) {
++            strlcpy(g187_st.bad_list + cur, tag, 34 - cur);
++        }
++    }
++    __atomic_store_n(&g187_st.bad_busy, 0U, __ATOMIC_RELEASE);
++}
++
++void
++g187_note_mh(proc_t p, uint64_t mh)
++{
++    if (p == NULL || mh == 0) return;
++    g187_live_update(proc_getpid(p), p->p_comm[0] ? p->p_comm : NULL, mh);
++}
++
++void
++g187_note_sb_open(proc_t p, const char *path, int err)
++{
++    if (p == NULL || path == NULL || proc_getpid(p) <= 1) return;
++    if (strncmp(p->p_comm, "SpringBoard", 11) != 0) return;
++    size_t len = strnlen(path, 127);
++    const char *tail = len > 24 ? path + len - 24 : path;
++    char line[34];
++    bzero(line, sizeof(line));
++    snprintf(line, sizeof(line), "SBO %d %s", err, tail);
++    memcpy(g187_st.sb_open, line, 33);
++    g187_st.sb_open[33] = 0;
++}
++
++
+ static void
+ g186_store_text(char *dst, const char *line)
+ {
+@@ -1906,6 +2026,7 @@
+     bzero(line, sizeof(line));
+     snprintf(line, sizeof(line), "EXEC %d %.22s", proc_getpid(p), p->p_comm);
+     g186_store_text(g186_child.last_exec, line);
++    g187_live_update(proc_getpid(p), p->p_comm, 0);
+ }
+ 
+ void
+@@ -1935,7 +2056,9 @@
+ {
+     char line[34];
+     uint64_t ns, code, rsn;
+-    if (p == NULL || p == initproc || p->p_posix_spawn_failed) return;
++    if (p == NULL || p == initproc) return;
++    g187_live_remove(proc_getpid(p));
++    if (p->p_posix_spawn_failed) return;
+     ns = p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0;
+     code = p->p_exit_reason ? p->p_exit_reason->osr_code : 0;
+     rsn = (ns << 32) | (code & 0xffffffffULL);
+@@ -1946,6 +2069,7 @@
+     g186_store_text(g186_child.last_exit, line);
+     if (rv != 0) {
+         __atomic_add_fetch(&g186_child.bad_n, 1ULL, __ATOMIC_RELAXED);
++        g187_bad_record(p->p_comm, rv);
+         if (!__atomic_exchange_n(&g186_child.first_claim, 1U, __ATOMIC_ACQ_REL)) {
+             bzero(line, sizeof(line));
+             snprintf(line, sizeof(line), "BAD1 %d %.14s %X", proc_getpid(p), p->p_comm, (unsigned)rv);
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -904,6 +904,7 @@
+ #if defined(__arm64__) && defined(MSM8996)
+ extern void g186_note_exec(proc_t);
+ extern void g186_note_spawn_fail(proc_t, user_addr_t, int);
++extern void g187_note_mh(proc_t, uint64_t);
+ #endif
+ 
+ void
+@@ -1672,6 +1673,11 @@
+ 	}
+ 
+ 	lret = activate_exec_state(task, p, thread, &load_result);
++#if defined(__arm64__) && defined(MSM8996)
++	if (lret == KERN_SUCCESS) {
++		g187_note_mh(p, (uint64_t)load_result.mach_header);
++	}
++#endif
+ 	if (p->p_pid == 1) {
+ 		g0345d_userland_stage(0x8dU, (uint64_t)(int64_t)lret);
+ 	}
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -5072,10 +5072,16 @@
+ char g184_open_path[128] = {0};
+ static volatile uint32_t g184_open_fail_cnt = 0;
+ 
++extern void g187_note_sb_open(proc_t p, const char *path, int err);
++
+ static void
+ g184_note_open_fail(proc_t p, user_addr_t upath, int flags, int err)
+ {
+-	if (err == 0 || p == NULL || proc_pid(p) != 1) {
++	if (err == 0 || p == NULL) {
++		return;
++	}
++	int pid = proc_pid(p);
++	if (pid != 1 && strncmp(p->p_comm, "SpringBoard", 11) != 0) {
+ 		return;
+ 	}
+ 	char tmp[128];
+@@ -5084,6 +5090,10 @@
+ 	if (copyinstr(upath, tmp, sizeof(tmp) - 1, &done) != 0) {
+ 		strlcpy(tmp, "(copyinstr err)", sizeof(tmp));
+ 	}
++	if (pid != 1) {
++		g187_note_sb_open(p, tmp, err);
++		return;
++	}
+ 	uint32_t n = __atomic_add_fetch(&g184_open_fail_cnt, 1U, __ATOMIC_RELAXED);
+ 	memcpy(g184_open_path, tmp, sizeof(g184_open_path));
+ 	__atomic_store_n(&g184_open_fail,
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1308,6 +1308,23 @@
+ 	}
+ #endif /* __has_feature(ptrauth_calls) */
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	{
++		extern struct g187_state g187_st;
++		int tpid = pid_from_task(current_task());
++		__atomic_add_fetch(&g187_st.trap_cnt, 1ULL, __ATOMIC_RELAXED);
++		if (tpid > 1 && !__atomic_exchange_n(&g187_st.trap_claim, 1U, __ATOMIC_ACQ_REL)) {
++			__atomic_store_n(&g187_st.trap_pid, (uint32_t)tpid, __ATOMIC_RELAXED);
++			__atomic_store_n(&g187_st.trap_pc, get_saved_state_pc(state), __ATOMIC_RELAXED);
++			__atomic_store_n(&g187_st.trap_lr, get_saved_state_lr(state), __ATOMIC_RELAXED);
++			__atomic_store_n(&g187_st.trap_esr, (uint64_t)esr, __ATOMIC_RELAXED);
++			__atomic_store_n(&g187_st.trap_x0, get_saved_state_reg(state, 0), __ATOMIC_RELAXED);
++			__atomic_store_n(&g187_st.trap_x1, get_saved_state_reg(state, 1), __ATOMIC_RELAXED);
++			__atomic_store_n(&g187_st.trap_x8, get_saved_state_reg(state, 8), __ATOMIC_RELAXED);
++			__atomic_store_n(&g187_st.trap_sr_slide, (uint64_t)(int64_t)current_task()->task_shared_region_slide, __ATOMIC_RELEASE);
++		}
++	}
++#endif
+ 	codes[1] = get_saved_state_pc(state);
+ 	exception_triage(exception, codes, numcodes);
+ 	__builtin_unreachable();
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -57,6 +57,77 @@
+ extern struct g186_child_state g186_child;
+ extern int nprocs;
+ void g0345d_batch_cell(const char *label, unsigned int cell);
++struct g187_live_slot {
++    int32_t pid;
++    uint32_t reserved;
++    uint64_t mh;
++    char comm[16];
++};
++
++struct g187_state {
++    volatile uint32_t live_busy;
++    volatile uint32_t bad_busy;
++    volatile uint64_t sb_mh;
++    volatile uint64_t trap_cnt;
++    volatile uint32_t trap_claim;
++    volatile uint32_t trap_pid;
++    volatile uint64_t trap_pc;
++    volatile uint64_t trap_lr;
++    volatile uint64_t trap_esr;
++    volatile uint64_t trap_x0;
++    volatile uint64_t trap_x1;
++    volatile uint64_t trap_x8;
++    volatile uint64_t trap_sr_slide;
++    struct g187_live_slot live[16];
++    char bad_list[34];
++    char sb_open[34];
++};
++extern struct g187_state g187_st;
++
++static void
++g187_render_live(void)
++{
++    char rows[4][34];
++    unsigned r = 0, pos = 0;
++    for (unsigned k = 0; k < 4U; k++) {
++        rows[k][0] = 'L'; rows[k][1] = (char)('1' + k); rows[k][2] = ':'; rows[k][3] = 0;
++    }
++    pos = 3;
++    for (unsigned i = 0; i < 16U && r < 4U; i++) {
++        int32_t pid = __atomic_load_n(&g187_st.live[i].pid, __ATOMIC_RELAXED);
++        if (pid <= 0) continue;
++        char item[24];
++        unsigned n = 0;
++        /* format pid in decimal */
++        char d[10]; unsigned dn = 0;
++        uint32_t v = (uint32_t)pid;
++        do { d[dn++] = (char)('0' + (v % 10U)); v /= 10U; } while (v && dn < 10U);
++        while (dn > 0 && n < 22U) item[n++] = d[--dn];
++        if (n < 22U) item[n++] = ':';
++        for (unsigned c = 0; c < 11U && n < 22U; c++) {
++            char ch = __atomic_load_n(&g187_st.live[i].comm[c], __ATOMIC_RELAXED);
++            if (!ch) break;
++            item[n++] = (ch >= 32 && ch <= 126) ? ch : '?';
++        }
++        item[n] = 0;
++        unsigned need = (pos > 3U ? 1U : 0U) + n;
++        if (pos + need > 33U) {
++            r++;
++            if (r >= 4U) break;
++            pos = 3;
++            need = n;
++        }
++        if (pos > 3U) rows[r][pos++] = ' ';
++        for (unsigned k = 0; k < n && pos < 33U; k++) rows[r][pos++] = item[k];
++        rows[r][pos] = 0;
++    }
++    for (unsigned k = 0; k < 4U; k++) {
++        if (!os_atomic_load(&g104_fault_claim, acquire)) {
++            g0345d_batch_cell(rows[k], 2U + k);
++        }
++    }
++}
++
+ static void
+ g186_text_cell(const char *src, unsigned cell)
+ {
+@@ -132,28 +203,30 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V186 CHILD", 186, 0);
+-    g104_progress_cell("SEQ", g103.seq, 1);
+-    g104_progress_cell("EXEC N", __atomic_load_n(&g186_child.exec_n, __ATOMIC_ACQUIRE), 2);
+-    g104_progress_cell("SPAWN ERR", __atomic_load_n(&g186_child.last_spawn_err, __ATOMIC_ACQUIRE), 3);
++    g104_progress_cell("V187 TRAP", 187, 0);
++    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 1);
++    g187_render_live();
++    g104_progress_cell("EXEC N", __atomic_load_n(&g186_child.exec_n, __ATOMIC_ACQUIRE), 6);
+     g104_progress_cell("EXIT N/BAD",
+         (__atomic_load_n(&g186_child.exit_n, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g186_child.bad_n, __ATOMIC_ACQUIRE) & 0xffffffffULL), 4);
+-    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 5);
+-    g104_progress_cell("WDT PETS", __atomic_load_n(&g181_wdt_pets, __ATOMIC_ACQUIRE), 6);
+-    g186_text_cell(g186_child.last_exec, 7);
+-    g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 8);
+-    g104_progress_cell("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 9);
+-    g186_text_cell(g186_child.first_bad, 10);
+-    g104_progress_cell("BAD1 RSN", __atomic_load_n(&g186_child.first_bad_reason, __ATOMIC_ACQUIRE), 11);
+-    g186_text_cell(g186_child.last_exit, 12);
+-    g104_progress_cell("LAST RSN", __atomic_load_n(&g186_child.last_reason, __ATOMIC_ACQUIRE), 13);
+-    g104_progress_cell("SVC NR", g103.svc_nr, 14);
+-    g104_progress_cell("BSD NR", g103.bsd_nr, 15);
+-    g104_progress_cell("BSD ERR", g103.bsd_err, 16);
+-    g186_text_cell(g186_child.last_err, 17);
+-    g104_progress_cell("USER PC", g103.user_pc, 18);
+-    g104_progress_cell("FCNTL ST", __atomic_load_n(&g181_fcntl_state, __ATOMIC_ACQUIRE), 19);
++        (__atomic_load_n(&g186_child.bad_n, __ATOMIC_ACQUIRE) & 0xffffffffULL), 7);
++    {
++        uint64_t tcnt = __atomic_load_n(&g187_st.trap_cnt, __ATOMIC_ACQUIRE);
++        uint32_t tpid = __atomic_load_n(&g187_st.trap_pid, __ATOMIC_RELAXED);
++        uint64_t tesr = __atomic_load_n(&g187_st.trap_esr, __ATOMIC_RELAXED);
++        g104_progress_cell("TRAP CNT", (tcnt << 32) | ((uint64_t)(tpid & 0xffffU) << 16) | (tesr & 0xffffULL), 8);
++        g104_progress_cell("TRAP ESR", tesr, 9);
++    }
++    g104_progress_cell("TRAP PC", __atomic_load_n(&g187_st.trap_pc, __ATOMIC_ACQUIRE), 10);
++    g104_progress_cell("TRAP LR", __atomic_load_n(&g187_st.trap_lr, __ATOMIC_ACQUIRE), 11);
++    g104_progress_cell("SR SLIDE", __atomic_load_n(&g187_st.trap_sr_slide, __ATOMIC_ACQUIRE), 12);
++    g104_progress_cell("SB MH", __atomic_load_n(&g187_st.sb_mh, __ATOMIC_ACQUIRE), 13);
++    g104_progress_cell("TRAP X0", __atomic_load_n(&g187_st.trap_x0, __ATOMIC_ACQUIRE), 14);
++    g104_progress_cell("TRAP X1", __atomic_load_n(&g187_st.trap_x1, __ATOMIC_ACQUIRE), 15);
++    g104_progress_cell("TRAP X8", __atomic_load_n(&g187_st.trap_x8, __ATOMIC_ACQUIRE), 16);
++    g104_progress_cell("WDT PETS", __atomic_load_n(&g181_wdt_pets, __ATOMIC_ACQUIRE), 17);
++    g186_text_cell(g187_st.sb_open, 18);
++    g186_text_cell(g187_st.bad_list, 19);
+     g104_progress_cell("IRQ N", g103.irq_n, 26);
+     g104_progress_cell("IRQ IAR", g103.iar, 27);
+     g104_progress_cell("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V186 CHILD", 0);
++		g0345d_batch_cell("G0345D XNU V187 TRAP", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -101,8 +101,8 @@
+ 	}
+ 	uint64_t freq = g181_wdt_freq ? g181_wdt_freq : 19200000ULL;
+ 	uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
+-	/* Strict 300-second total cap so hardware 30s WDT still guarantees auto-recovery. */
+-	if ((now - g181_wdt_start_cnt) >= freq * 300ULL) {
++	/* Strict 180-second total cap so hardware 30s WDT guarantees fast auto-recovery. */
++	if ((now - g181_wdt_start_cnt) >= freq * 180ULL) {
+ 		return;
+ 	}
+ 	/* Pet at most once every 2 seconds (well inside 28s bark / 30s bite). */

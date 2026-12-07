@@ -1,0 +1,159 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2266,10 +2266,11 @@
+  *	<ex_imgact>:???			[anything an imgact can return]
+  *	EDEADLK				Process is being terminated
+  */
+ extern void g0345d_userland_stage(unsigned int, uint64_t);
+ extern void g0345d_exec_stage(unsigned int, uint64_t, uint64_t);
++extern void g0345d_arm_user_probes(thread_t);
+ 
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
+ 	struct nameidata *ndp = NULL;
+@@ -5447,28 +5448,51 @@
+ 			task_terminate_internal(old_task);
+ 		}
+ 
+ 		/* Release the thread ref returned by cloneproc */
+ 		if (imgp->ip_new_thread) {
++			/* V70: publish the referenced exec thread before releasing final wait.
++			 * Only the cached PID1 successful exec path may select a target. */
++			if (g0345d_outer_pid1 && !error) {
++				g0345d_arm_user_probes(imgp->ip_new_thread);
++			}
++			if (g0345d_outer_pid1) {
++				g0345d_userland_stage(0x101U, (uint64_t)(uint32_t)error);
++			}
+ 			/* wake up the new exec thread */
+ 			task_clear_return_wait(get_threadtask(imgp->ip_new_thread), TCRW_CLEAR_FINAL_WAIT);
+ 			if (g0345d_outer_pid1) {
+ 				g0345d_userland_stage(0xc4U, (uint64_t)(1U));
+ 			}
+ 			thread_deallocate(imgp->ip_new_thread);
++			if (g0345d_outer_pid1) {
++				g0345d_userland_stage(0x102U, 0);
++			}
+ 			imgp->ip_new_thread = NULL;
+ 		}
+ 	}
+ 
+ 	/* Release the ref returned by fork_create_child */
+ 	if (new_task) {
++		if (g0345d_outer_pid1) {
++			g0345d_userland_stage(0x103U, 0);
++		}
+ 		task_deallocate(new_task);
++		if (g0345d_outer_pid1) {
++			g0345d_userland_stage(0x104U, 0);
++		}
+ 		new_task = NULL;
+ 	}
+ 
+ 	if (should_release_proc_ref) {
++		if (g0345d_outer_pid1) {
++			g0345d_userland_stage(0x105U, 0);
++		}
+ 		proc_rele(p);
++		if (g0345d_outer_pid1) {
++			g0345d_userland_stage(0x106U, 0);
++		}
+ 	}
+ 
+ 	if (g0345d_outer_pid1) {
+ 		g0345d_userland_stage(0xc5U, (uint64_t)(error));
+ 	}
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V69", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V70", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V69 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V70 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -129,17 +129,35 @@
+ 
+ 
+ 
+ extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
+ extern void g0345d_trace(const char *);
+-/* V69 diagnostic-only, one-shot PID 1 user-return observation.
++/* V70 diagnostic-only, one-shot PID 1 user-return observation.
+  * The context is read-only; no user memory access, logging, allocation or locks.
+  */
+ extern void g0345d_userland_stage(unsigned int, uint64_t);
+ static uint32_t g0345d_boundary_seen[3];
+ static uint32_t g0345d_return_seen;
+ static uint32_t g0345d_sync_seen;
++/* Compare identity only; never dereference this non-owning diagnostic target. */
++static thread_t g0345d_exec_probe_target;
++
++void g0345d_arm_user_probes(thread_t target);
++__attribute__((noinline)) void
++g0345d_arm_user_probes(thread_t target)
++{
++	if (target != THREAD_NULL) {
++		(void)os_atomic_cmpxchg(&g0345d_exec_probe_target, THREAD_NULL, target, release);
++	}
++}
++
++__attribute__((noinline)) static boolean_t
++g0345d_trace_is_exec_target(void)
++{
++	thread_t target = os_atomic_load(&g0345d_exec_probe_target, acquire);
++	return target != THREAD_NULL && current_thread() == target;
++}
+ 
+ __attribute__((noinline)) static boolean_t
+ g0345d_trace_is_pid1(void)
+ {
+ 	task_t task = current_task();
+@@ -165,11 +183,11 @@
+ void g0345d_return_to_user_probe(arm_saved_state_t *state);
+ __attribute__((noinline)) void
+ g0345d_return_to_user_probe(arm_saved_state_t *state)
+ {
+ 	if (os_atomic_load(&g0345d_return_seen, relaxed) ||
+-	    !os_atomic_load(&g0345d_boundary_seen[0], relaxed) ||
++	    !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+ 	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
+ 		return;
+ 	}
+ 	if (!os_atomic_cmpxchg(&g0345d_return_seen, 0U, 1U, relaxed)) {
+@@ -183,11 +201,11 @@
+ 
+ __attribute__((noinline)) static void
+ g0345d_first_user_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
+ 	if (os_atomic_load(&g0345d_sync_seen, relaxed) ||
+-	    !os_atomic_load(&g0345d_boundary_seen[0], relaxed) ||
++	    !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+ 	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
+ 		return;
+ 	}
+ 	if (!os_atomic_cmpxchg(&g0345d_sync_seen, 0U, 1U, relaxed)) {

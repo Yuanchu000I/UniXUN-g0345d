@@ -3,11 +3,21 @@
 [English](README.md) | [结构化移植记录](porting.toml) | [当前状态](docs/status.md)
 
 目标硬件为 GREE G0345D（G3、MSM8996），目标系统为 iPhone iOS 16.5，build
-20F66 / Darwin 22.5.0。当前 V160 诊断源码使用 XNU 8796.121.2 和精确的 151 个有序补丁，
-仍为 native-only / skip-prelink，无 20F66 donor kext。这是实验性源码预发布，
-不是可安装的 iOS 发行版，也没有完成完整 iOS 启动。
+20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
+尚未完成完整图形界面启动。
 
-## 最新 XNU 诊断：2026-12-03
+## 最新实机里程碑：2026-12-07（V223–V227）
+
+G0345D 纯易失性内存引导（`fastboot boot` + RAM CPG 根文件系统 + `oem xnu-boot`，零分区写入）已基于 XNU 8796.121.2 + **13 个原版 20F66 donor kext**（`AMFI`、`CoreTrust`、`AppleImage4`、`IOSurface`、`IOHIDFamily`、`corecrypto` 等）打通完整核心用户态：
+
+- **V220–V223**：`launchd`（PID 1）、`amfid`、`notifyd`、`configd`、`containermanagerd`、`lsd`、`keybagd`、`backboardd` 与 **`SpringBoard` 全部零崩溃同时存活**（`SB T/A/S/N = 0/0/0/15` 个存活进程），`backboardd` 已成功打开 `IOMobileFramebuffer` 并执行首次 `SwapBegin`/`SwapEnd`。
+- **V224–V225**：新增 `IOSurfaceRoot` 实时扫描与 `1080×1920` RGB24 UEFI 帧缓冲 CPU Blit 管线；实机确认扫描器稳定运行（`cap = 512`），第 1 次 `SwapEnd` 为 `backboardd` 的初始化清屏空帧（`s0..s3 = 0`，`lmask = 0x80000007`）。
+- **V226**：实时抓出双进程主线程去滑移调用栈——`backboardd` 主线程已健康进入 `CoreFoundation` `CFRunLoopRunSpecific` 待命，而 `SpringBoard` 主线程阻塞在一次 `Foundation` `NSXPCConnection` 同步调用（`xpc_connection_send_message_with_reply_sync` → `mach_msg2_trap`）。
+- **V227**（已完成离线编译与校验，待下次纯内存实机测试）：新增 `SpringBoard` 深层栈 `F7..F16` 与 `mach_msg` 同步 XPC 负载窃听，用于定位并打通 `SpringBoard` 等待的目标服务，推进到首帧 UI 渲染。
+
+详见 [V223–V227 源码与进展摘要](diagnostics/ios16-20F66-v227/README.md)。
+
+## 既往 XNU 诊断：2026-12-03（V160）
 
 V160 补充设备照片确认已执行到 XNU/BSD。timer INTID27 的处理函数进入并完成了
 采样到的 35 轮；16 个 sticky thread-call daemon 检查点均曾到达。线程已到达

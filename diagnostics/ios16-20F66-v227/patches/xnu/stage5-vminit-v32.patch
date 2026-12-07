@@ -1,0 +1,194 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V31", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V32", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -13,6 +13,7 @@
+ 
+ 
+ #if HAS_GIC_V3
++extern void g0345d_trace(const char *label);
+ #define GICR_WAKE_TIMEOUT_NS (1000000000ULL) // timeout for redistributor wakeup (default 1s)
+ MACHINE_TIMEOUT(gicr_wake_timeout_ns, "gicr-wake-timeout", 0, MACHINE_TIMEOUT_UNIT_NSEC, NULL);
+ 
+@@ -72,6 +73,7 @@
+ {
+ 	int error;
+ 	DTEntry entry;
++	g0345d_trace("V32 pe_init_fiq body");
+ 	/* Diagnostic fiq_entry: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #33408\n"
+@@ -101,7 +103,9 @@
+ 	// race conditions because they are not thread-safe.
+ 	if (!gicd_base) {
+ 		// Find GIC DT node
++		g0345d_trace("V32 GIC DT lookup enter");
+ 		error = SecureDTLookupEntry(NULL, "/arm-io/intc", &entry);
++		g0345d_trace("V32 GIC DT lookup returned");
+ 		if (error != kSuccess) {
+ 			panic("%s: cannot find GIC node in DT", __func__);
+ 		}
+@@ -132,7 +136,9 @@
+ 		// Find "reg" property
+ 		void const *prop;
+ 		unsigned int prop_size;
++		g0345d_trace("V32 GIC reg lookup enter");
+ 		error = SecureDTGetProperty(entry, "reg", &prop, &prop_size);
++		g0345d_trace("V32 GIC reg lookup returned");
+ 		if (error != kSuccess) {
+ 			panic("%s: cannot find GIC MMIO regions in DT", __func__);
+ 		}
+@@ -165,7 +171,9 @@
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
++		g0345d_trace("V32 SoC base enter");
+ 		vm_offset_t soc_base_phys = pe_arm_get_soc_base_phys();
++		g0345d_trace("V32 SoC base returned");
+ 
+ 		uint64_t const gicd_base_prop = ((uint64_t const *) prop)[0];
+ 		uint64_t const gicd_size_prop = ((uint64_t const *) prop)[1];
+@@ -173,14 +181,18 @@
+ 		uint64_t const gicr_size_prop = ((uint64_t const *) prop)[3];
+ 
+ 		// Find GICD base address
++		g0345d_trace("V32 GICD map enter");
+ 		gicd_base = ml_io_map(soc_base_phys + gicd_base_prop, gicd_size_prop);
++		g0345d_trace("V32 GICD map returned");
+ 
+ 		if (!gicd_base) {
+ 			panic("%s: cannot map GICD region", __func__);
+ 		}
+ 
+ 		// Find GICR base address
++		g0345d_trace("V32 GICR map enter");
+ 		gicr_base = ml_io_map(soc_base_phys + gicr_base_prop, gicr_size_prop);
++		g0345d_trace("V32 GICR map returned");
+ 
+ 		if (!gicr_base) {
+ 			panic("%s: cannot map GICR region", __func__);
+@@ -236,7 +248,9 @@
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 	// Find the redistributor for this processor
++	g0345d_trace("V32 GICR find enter");
+ 	vm_offset_t gicr_pe_base = find_gicr_pe_base();
++	g0345d_trace("V32 GICR find returned");
+ 	/* Diagnostic gicr_pe_found: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #61610\n"
+@@ -267,7 +281,9 @@
+ 	// qcom,msm8996-gic-v3 quirk and the old M68 ArmCpu path).
+ 
+ 	// Configure timers and legacy FIQ to be group 0
++	g0345d_trace("V32 GICR group write enter");
+ 	gicr_write32(GICR_IGROUPR0, 0x81FFFFFF);
++	g0345d_trace("V32 GICR group write returned");
+ 
+ 	// Enable PPI 27
+ 	/* Diagnostic gicr_configured: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+@@ -293,27 +309,43 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++	g0345d_trace("V32 GICR PPI enable enter");
+ 	gicr_write32(GICR_ISENABLER0, (1 << 27));
++	g0345d_trace("V32 GICR PPI enable returned");
+ 
+ 	// Enable system register access
++	g0345d_trace("V32 ICC SRE read enter");
+ 	uint64_t icc_sre = __builtin_arm_rsr64("ICC_SRE_EL1");
++	g0345d_trace("V32 ICC SRE read returned");
+ 	icc_sre |= ICC_SRE_SRE;
++	g0345d_trace("V32 ICC SRE write enter");
+ 	__builtin_arm_wsr64("ICC_SRE_EL1", icc_sre);
+ 	__builtin_arm_isb(ISB_SY);
++	g0345d_trace("V32 ICC SRE write returned");
+ 
+ 	// Set priority masks and binary point for group 0
++	g0345d_trace("V32 ICC masks write enter");
+ 	__builtin_arm_wsr64("ICC_BPR0_EL1", 0);
+ 	__builtin_arm_wsr64("ICC_PMR_EL1", 0xFF);
++	g0345d_trace("V32 ICC masks write returned");
+ 
+ 	// Set EOI mode of this processor
++	g0345d_trace("V32 ICC CTLR read enter");
+ 	uint64_t icc_ctlr = __builtin_arm_rsr64("ICC_CTLR_EL1");
++	g0345d_trace("V32 ICC CTLR read returned");
+ 	icc_ctlr &= ~ICC_CTLR_EOIMODE;
++	g0345d_trace("V32 ICC CTLR write enter");
+ 	__builtin_arm_wsr64("ICC_CTLR_EL1", icc_ctlr);
++	g0345d_trace("V32 ICC CTLR write returned");
+ 
+ 	// Enable the forwarding of the vtimer interrupt
++	g0345d_trace("V32 GICD CTLR read enter");
+ 	uint32_t gicd_ctlr = gicd_read32(GICD_CTLR);
++	g0345d_trace("V32 GICD CTLR read returned");
+ 	gicd_ctlr |= GICD_CTLR_ENABLEGRP0;
++	g0345d_trace("V32 GICD CTLR write enter");
+ 	gicd_write32(GICD_CTLR, gicd_ctlr);
++	g0345d_trace("V32 GICD CTLR write returned");
+ 	/* Diagnostic gicd_ctlr_written: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #63230\n"
+@@ -337,8 +369,10 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++	g0345d_trace("V32 ICC group enable enter");
+ 	__builtin_arm_wsr64("ICC_IGRPEN0_EL1", 1);
+ 	__builtin_arm_isb(ISB_SY);
++	g0345d_trace("V32 ICC group enable returned");
+ }
+ #else
+ void
+--- a/pexpert/arm/pe_identify_machine.c
++++ b/pexpert/arm/pe_identify_machine.c
+@@ -440,24 +440,36 @@
+ 
+ void (*PE_arm_debug_panic_hook)(const char *str) = PE_arm_panic_hook;
+ 
++extern void g0345d_trace(const char *label);
++
+ void
+ PE_init_cpu(void)
+ {
++	g0345d_trace("V32 PE_init_cpu body");
+ 	if (bootarg_stop_clocks) {
++		g0345d_trace("V32 stop clocks enter");
+ 		pe_run_debug_command(enable_stop_clocks);
+-	}
+-
++		g0345d_trace("V32 stop clocks returned");
++	}
++
++	g0345d_trace("V32 pe_init_fiq call enter");
+ 	pe_init_fiq();
++	g0345d_trace("V32 pe_init_fiq call returned");
+ }
+ 
+ #else
+ 
+ void(*const PE_arm_debug_panic_hook)(const char *str) = NULL;
++
++extern void g0345d_trace(const char *label);
+ 
+ void
+ PE_init_cpu(void)
+ {
++	g0345d_trace("V32 PE_init_cpu body");
++	g0345d_trace("V32 pe_init_fiq call enter");
+ 	pe_init_fiq();
++	g0345d_trace("V32 pe_init_fiq call returned");
+ }
+ 
+ #endif  // DEVELOPMENT || DEBUG

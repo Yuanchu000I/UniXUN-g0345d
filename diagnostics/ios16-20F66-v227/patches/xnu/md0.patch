@@ -1,0 +1,172 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1958,7 +1958,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V162 ROOT MOUNT", 0);
++		g0345d_batch_cell("G0345D XNU V164 MD0", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -64,6 +64,7 @@
+ #endif
+ 
+ extern dev_t mdevadd(int devid, uint64_t base, unsigned int size, int phys);
++extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
+ extern dev_t mdevlookup(int devid);
+ extern void mdevremoveall(void);
+ extern int mdevgetrange(int devid, uint64_t *base, uint64_t *size);
+@@ -707,6 +708,7 @@
+ 	} else {
+ 		IOLog("!BSD\n");
+ 	}
++	if (traceFirstRoot) { g0345d_gic_value("AFTER RELEASE", 1, 1); }
+ 	matching->release();
+ 	matching = NULL;
+ 
+@@ -719,6 +721,7 @@
+ 	if (!str) {
+ 		return kIOReturnNoMemory;
+ 	}
++	if (traceFirstRoot) { g0345d_gic_value("RD BOOTVAR", 1, 1); }
+ 	rdBootVar = str.data() + kMaxPathBuf;
+ 
+ 	if (!PE_parse_boot_argn("rd", rdBootVar, kMaxBootVar )
+@@ -726,6 +729,7 @@
+ 		rdBootVar[0] = 0;
+ 	}
+ 
++	if (traceFirstRoot) { g0345d_gic_value("FIND CHOSEN", 1, 1); }
+ 	if ((regEntry = IORegistryEntry::fromPath( "/chosen", gIODTPlane ))) {
+ 		do {
+ 			di_root_ramfile(regEntry);
+@@ -766,13 +770,17 @@
+ //	It will become /dev/mdx, where x is 0-f.
+ //
+ 
++	if (traceFirstRoot) { g0345d_gic_value("FIND RAMDISK", 1, 1); }
+ 	if (!didRam) {                                                                                           /* Have we already build this ram disk? */
+ 		didRam = 1;                                                                                             /* Remember we did this */
+ 		if ((regEntry = IORegistryEntry::fromPath( "/chosen/memory-map", gIODTPlane ))) {        /* Find the map node */
+-			data = (OSData *)regEntry->getProperty("RAMDisk");      /* Find the ram disk, if there */
++			data = OSDynamicCast(OSData, regEntry->getProperty("RAMDisk"));
++			if (traceFirstRoot) { g0345d_gic_value("RD PROP LEN", data ? data->getLength() : 0, 2); }      /* Find the ram disk, if there */
+ 			if (data) {                                                                                      /* We found one */
+-				uintptr_t *ramdParms;
+-				ramdParms = (uintptr_t *)data->getBytesNoCopy();        /* Point to the ram disk base and size */
++				uintptr_t ramdParms[2];
++				if (data->getLength() != sizeof(ramdParms)) { panic("RAMDisk property size"); }
++				memcpy(ramdParms, data->getBytesNoCopy(), sizeof(ramdParms));
++				if (traceFirstRoot) { g0345d_gic_value("RD PA", ramdParms[0], 3); g0345d_gic_value("RD BYTES", ramdParms[1], 4); }        /* Point to the ram disk base and size */
+ #if __LP64__
+ #define MAX_PHYS_RAM    (((uint64_t)UINT_MAX) << 12)
+ 				if (ramdParms[1] > MAX_PHYS_RAM) {
+@@ -781,7 +789,7 @@
+ #endif /* __LP64__ */
+ 				if (mountAttempts == 1) { IOS165_M71_RAMROOT_EVENT(0x51b0, 0); }
+ 				dev_t ramdev = mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12, (unsigned int) (ramdParms[1] >> 12), 0);
+-				(void)ramdev;
++				if (traceFirstRoot) { g0345d_gic_value("MD ADD RC", (uint32_t)ramdev, 6); }
+ 				if (mountAttempts == 1) { IOS165_M71_RAMROOT_EVENT(ramdev >= 0 ? 0x51b1 : 0x51b2, 0); }
+ 			}
+ 			regEntry->release();                                                            /* Toss the entry */
+@@ -807,7 +815,8 @@
+ 		}
+ 		if (xchar >= 0) {                                                                                /* Do we have a valid memory device name? */
+ 			OSSafeReleaseNULL(matching);
+-			*root = mdevlookup(xchar);                                                      /* Find the device number */
++			*root = mdevlookup(xchar);
++			if (traceFirstRoot) { g0345d_gic_value("MD LOOKUP RC", (uint32_t)*root, 7); }                                                      /* Find the device number */
+ 			if (mountAttempts == 1) { IOS165_M71_RAMROOT_EVENT(*root >= 0 ? 0x51b3 : 0x51b4, 0); }
+ 			if (*root >= 0) {                                                                        /* Did we find one? */
+ 				rootName[0] = 'm';                                                              /* Build root name */
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -205,6 +205,7 @@
+     lck_mtx_t lock;
+     struct n4k_cpg core;
+ };
++extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
+ static LCK_GRP_DECLARE(mdev_cpg_grp, "mdev-compressed-read");
+ 
+ /* Validate every mapped page, including the first/last partial page. The
+@@ -218,7 +219,11 @@
+     while (bytes) {
+         uint64_t take = 4096 - (address & 4095);
+         ppnum_t page = pmap_find_phys(kernel_pmap, (addr64_t)address);
+-        if (!page || (uint64_t)page != (physical >> 12)) return 0;
++        if (!page || (uint64_t)page != (physical >> 12)) {
++            g0345d_gic_value("BAD PAGE PA", physical, 9);
++            g0345d_gic_value("GOT PPN", page, 10);
++            return 0;
++        }
+         if (take > bytes) take = bytes;
+         address += (uintptr_t)take;
+         physical += take;
+@@ -237,6 +242,7 @@
+     unsigned int length = 0;
+     uint64_t physical, stored, args_pa, tree_pa;
+     ppnum_t args_page, tree_page;
++    g0345d_gic_value("CPG DT", 1, 5);
+     if (!PE_state.initialized || !args || args->Version != 2 || args->Revision != 2 ||
+         !PE_state.deviceTreeHead || !PE_state.deviceTreeSize ||
+         PE_state.deviceTreeSize != args->deviceTreeLength ||
+@@ -246,18 +252,24 @@
+     /* SecureDT guarantees four-byte alignment only. */
+     physical = n4k_cpg_u64((const uint8_t *)property);
+     stored = n4k_cpg_u64((const uint8_t *)property + 8);
++    g0345d_gic_value("CPG SIZE", 1, 5);
+     if (stored != bytes) return EINVAL;
++    g0345d_gic_value("CPG ARGS PAGE", 1, 5);
+     args_page = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)args);
+     tree_page = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)PE_state.deviceTreeHead);
+     if (!args_page || !tree_page) return EINVAL;
+     args_pa = ((uint64_t)args_page << 12) | ((uintptr_t)args & 4095);
+     tree_pa = ((uint64_t)tree_page << 12) | ((uintptr_t)PE_state.deviceTreeHead & 4095);
++    g0345d_gic_value("CPG RANGE", 1, 5);
+     if (!n4k_cpg_boot_range_valid(physical, stored, args->physBase, args->memSize,
+         args->topOfKernelData, arm_vm_kernelcache_phys_end,
+-        args_pa, sizeof(*args), tree_pa, PE_state.deviceTreeSize) ||
+-        !mdev_cpg_mapping_matches((uintptr_t)args, args_pa, sizeof(*args)) ||
+-        !mdev_cpg_mapping_matches((uintptr_t)PE_state.deviceTreeHead, tree_pa, PE_state.deviceTreeSize) ||
+-        !mdev_cpg_mapping_matches(address, physical, stored)) return EINVAL;
++        args_pa, sizeof(*args), tree_pa, PE_state.deviceTreeSize)) return EINVAL;
++    g0345d_gic_value("CPG MAP ARGS", 1, 5);
++    if (!mdev_cpg_mapping_matches((uintptr_t)args, args_pa, sizeof(*args))) return EINVAL;
++    g0345d_gic_value("CPG MAP TREE", 1, 5);
++    if (!mdev_cpg_mapping_matches((uintptr_t)PE_state.deviceTreeHead, tree_pa, PE_state.deviceTreeSize)) return EINVAL;
++    g0345d_gic_value("CPG MAP DATA", 1, 5);
++    if (!mdev_cpg_mapping_matches(address, physical, stored)) return EINVAL;
+     return 0;
+ #else
+     (void)address; (void)bytes;
+@@ -302,6 +314,7 @@
+         if (error) return error;
+         boot_backing_verified=1;
+     }
++    g0345d_gic_value("CPG METADATA", 1, 5);
+     error=n4k_cpg_probe(input,bytes,&metadata);
+     if (error) return error; /* Recognized corrupt containers never fall back. */
+     c=kalloc_data(sizeof(*c),Z_WAITOK|Z_ZERO);
+@@ -312,6 +325,7 @@
+     c->boot_backing_verified=boot_backing_verified;
+     lck_mtx_init(&c->lock,&mdev_cpg_grp,LCK_ATTR_NULL);
+     memcpy(c->metadata,input,metadata);
++    g0345d_gic_value("CPG OPEN", 1, 5);
+     error=n4k_cpg_open(&c->core,c->metadata,metadata,bytes,mdev_cpg_source,c);
+     if (error) { mdev_cpg_dispose(c); return error; }
+     *out=c;
+@@ -931,7 +945,9 @@
+ 	}
+ 
+ 	struct mdev_cpg *compressed=NULL;
+-	int compressed_error=mdev_cpg_prepare(base,size,phys,&compressed);
++	g0345d_gic_value("CPG PREPARE", 1, 5);
++    int compressed_error=mdev_cpg_prepare(base,size,phys,&compressed);
++	g0345d_gic_value("CPG ERRNO", (uint32_t)compressed_error, 8);
+ 	if (compressed_error) {
+ 		devfs_remove(mdev[devid].mdbdevb); devfs_remove(mdev[devid].mdcdevb);
+ 		bzero(&mdev[devid],sizeof(mdev[devid]));

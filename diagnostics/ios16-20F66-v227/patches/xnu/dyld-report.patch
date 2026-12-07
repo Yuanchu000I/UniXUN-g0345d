@@ -1,0 +1,135 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1772,6 +1772,76 @@
+ #endif /* (DEVELOPMENT || DEBUG) && CONFIG_COREDUMP */
+ }
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern void g0345d_batch_cell(const char *, unsigned);
++extern void g0345d_gic_value(const char *, uint64_t, unsigned);
++extern uint64_t g166_cache_result[2];
++
++/* Slots are contiguous pairs of 33-character display cells. */
++static void
++g166_text(const char *p, size_t n, unsigned first, unsigned cells)
++{
++    for (unsigned j = 0; j < cells; j++) {
++        char line[34]; unsigned i = 0;
++        while (i < 33 && n && *p) {
++            unsigned char c = *p++; n--;
++            line[i++] = c == '\n' || c == '\r' || c == '\t' ? ' ' :
++                (c >= 32 && c <= 126 ? c : '?');
++        }
++        line[i] = 0;
++        g0345d_batch_cell(line, first+j);
++    }
++}
++
++static void
++g166_field(kcdata_iter_t payload, unsigned field, unsigned cell)
++{
++    const char *s = "(not supplied)"; size_t len = sizeof("(not supplied)")-1;
++    if (kcdata_iter_valid(payload)) {
++        const char *data = kcdata_iter_payload(payload);
++        uint32_t n = kcdata_iter_size(payload), words[5];
++        if (n >= sizeof(words)) {
++            memcpy(words, data, sizeof(words));
++            uint32_t off = words[field];
++            if (words[0] == 1 && off >= sizeof(words) && off < n) {
++                s = data + off; len = n-off;
++            }
++        }
++    }
++    g166_text(s,len,cell,2);
++}
++
++static void
++g166_dyld_report(os_reason_t reason)
++{
++    if (!reason || reason->osr_namespace != OS_REASON_DYLD) return;
++    g0345d_batch_cell("V166 DYLD EXIT",0);
++    g0345d_gic_value("DYLD CODE",reason->osr_code,1);
++    g0345d_gic_value("CACHE CHECK",__atomic_load_n(&g166_cache_result[0],__ATOMIC_RELAXED),2);
++    g0345d_gic_value("CACHE MAP",__atomic_load_n(&g166_cache_result[1],__ATOMIC_RELAXED),3);
++    if (!reason->osr_kcd_buf || !reason->osr_bufsize) return;
++    kcdata_iter_t root = kcdata_iter(reason->osr_kcd_buf,reason->osr_bufsize);
++    if (!kcdata_iter_valid(root) || kcdata_iter_type(root) != KCDATA_BUFFER_BEGIN_OS_REASON) return;
++    kcdata_iter_t desc = kcdata_iter_find_type(root,EXIT_REASON_USER_DESC);
++    kcdata_iter_t payload = kcdata_iter_find_type(root,EXIT_REASON_USER_PAYLOAD);
++    g0345d_batch_cell("TARGET DYLIB",4); g0345d_batch_cell("",5);
++    g166_field(payload,2,6);
++    g0345d_batch_cell("REQUESTED BY",8); g0345d_batch_cell("",9);
++    g166_field(payload,3,10);
++    g0345d_batch_cell("EXIT DESCRIPTION",12); g0345d_batch_cell("",13);
++    const char *p = "(not supplied)"; size_t n = sizeof("(not supplied)")-1;
++    if (kcdata_iter_valid(desc)) { p = kcdata_iter_payload(desc); n = kcdata_iter_size(desc); }
++    g166_text(p,n,14,6);
++    size_t consumed = n < 198 ? n : 198;
++    size_t actual = strnlen(p,n);
++    if (consumed > actual) consumed = actual;
++    /* Skip console/exit/panic cells. Keep another 231 bytes of explanation. */
++    size_t next = actual-consumed < 66 ? actual-consumed : 66;
++    g166_text(p+consumed,next,26,2);
++    g166_text(p+consumed+next,actual-consumed-next,35,5);
++}
++#endif
++
+ static void
+ proc_handle_critical_exit(proc_t p, int rv)
+ {
+@@ -1790,6 +1860,9 @@
+ #endif /* DEVELOPMENT */
+ 
+ 	char *exit_reason_desc = exit_reason_get_string_desc(p->p_exit_reason);
++#if defined(__arm64__) && defined(MSM8996)
++	if (p == initproc) g166_dyld_report(p->p_exit_reason);
++#endif
+ 
+ 	if (p->p_exit_reason == OS_REASON_NULL) {
+ 		printf("pid %d exited -- no exit reason available -- (signal %d, exit %d)\n",
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -42,6 +42,7 @@
+ #endif  /* CONFIG_DTRACE */
+ 
+ #if defined(__arm64__) && defined(MSM8996)
++uint64_t g166_cache_result[2];
+ extern void g0345d_progress_bsd(arm_saved_state_t *, uint64_t, int, uint32_t);
+ #endif
+ 
+@@ -497,6 +498,13 @@
+ 	} else {
+ 		arm_prepare_u64_syscall_return(callp, state, uthread, error);
+ #if defined(__arm64__) && defined(MSM8996)
++		if ((uthread->syscall_code == SYS_shared_region_check_np ||
++		     uthread->syscall_code == SYS_shared_region_map_and_slide_2_np) && proc_selfpid() == 1) {
++			uint64_t *slot = &g166_cache_result[uthread->syscall_code == SYS_shared_region_map_and_slide_2_np];
++			uint64_t prev = __atomic_load_n(slot, __ATOMIC_RELAXED);
++			while (!__atomic_compare_exchange_n(slot,&prev,((prev >> 32)+1) << 32 | (uint32_t)error,
++			    0,__ATOMIC_RELAXED,__ATOMIC_RELAXED)) { }
++		}
+ 		g0345d_progress_bsd(state, uthread->syscall_code, error, 1U);
+ #endif
+ 	}
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -78,7 +78,7 @@
+ static void
+ g103_render(uint32_t force)
+ {
+-    if (os_atomic_load(&g104_fault_claim, acquire) || os_atomic_load(&g103.panic_claim, acquire) || g103.frames >= G103_FRAMES) { return; }
++    if (os_atomic_load(&g104_fault_claim, acquire) || os_atomic_load(&g103.panic_claim, acquire) || os_atomic_load(&g103.exit_claim, acquire) || g103.frames >= G103_FRAMES) { return; }
+     uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V165 MD0", 0);
++		g0345d_batch_cell("G0345D XNU V166 DYLD", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

@@ -1,0 +1,141 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1162,8 +1162,9 @@
+ {
+ 	extern void g0345d_userland_stage(unsigned int, uint64_t);
+ 	struct mach_header *mach_header = (struct mach_header *)imgp->ip_vdata;
+ 	proc_t                  p = vfs_context_proc(imgp->ip_vfs_context);
++	const boolean_t         g0345d_pid1 = (p->p_pid == 1);
+ 	int                     error = 0;
+ 	task_t                  task;
+ 	task_t                  new_task = NULL; /* protected by vfexec */
+ 	thread_t                thread;
+@@ -2205,8 +2206,11 @@
+ 	if (load_result.threadstate) {
+ 		kfree_data(load_result.threadstate, load_result.threadstate_sz);
+ 		load_result.threadstate = NULL;
+ 	}
++	if (g0345d_pid1) {
++		g0345d_userland_stage(0xabU, (uint64_t)(uint32_t)error);
++	}
+ 
+ bad:
+ 	/* If we hit this, we likely would have leaked an exit reason */
+ 	assert(exec_failure_reason == OS_REASON_NULL);
+@@ -2261,8 +2265,9 @@
+  *	vn_rdwr:???			[anything vn_rdwr can return]
+  *	<ex_imgact>:???			[anything an imgact can return]
+  *	EDEADLK				Process is being terminated
+  */
++extern void g0345d_userland_stage(unsigned int, uint64_t);
+ extern void g0345d_exec_stage(unsigned int, uint64_t, uint64_t);
+ 
+ static int
+ exec_activate_image(struct image_params *imgp)
+@@ -2373,8 +2378,11 @@
+ 	}
+ 	error = -1;
+ 	for (i = 0; error == -1 && execsw[i].ex_imgact != NULL; i++) {
+ 		error = (*execsw[i].ex_imgact)(imgp);
++		if (p->p_pid == 1) {
++			g0345d_userland_stage(0xacU, (uint64_t)(uint32_t)error);
++		}
+ 		if (error == ENOEXEC && p->p_pid == 1) {
+ 			g0345d_exec_stage(2U, (uint64_t)i, (uint64_t)(uint32_t)error);
+ 		}
+ 
+@@ -2431,8 +2439,11 @@
+ 			break;
+ 		}
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xadU, (uint64_t)(uint32_t)error);
++	}
+ 	if (error == -1) {
+ 		if (p->p_pid == 1) {
+ 			g0345d_exec_stage(3U, (uint64_t)i, (uint64_t)ENOEXEC);
+ 			g0345d_exec_stage(4U, (uint64_t)imgp->ip_vattr->va_data_size, g0345d_exec_header);
+@@ -2452,19 +2463,34 @@
+ 			    KAUTH_FILEOP_EXEC,
+ 			    (uintptr_t)ndp->ni_vp, 0);
+ 		}
+ 	}
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xaeU, (uint64_t)(uint32_t)error);
++	}
+ bad:
+ 	proc_transend(p, 0);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xafU, (uint64_t)(uint32_t)error);
++	}
+ 
+ bad_notrans:
+ 	if (imgp->ip_strings) {
+ 		execargs_free(imgp);
+ 	}
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xb0U, (uint64_t)(uint32_t)error);
++	}
+ 	if (imgp->ip_ndp) {
+ 		nameidone(imgp->ip_ndp);
+ 	}
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xb1U, (uint64_t)(uint32_t)error);
++	}
+ 	kfree_type(struct nameidata, ndp);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xb2U, (uint64_t)(uint32_t)error);
++	}
+ 
+ 	return error;
+ }
+ 
+@@ -5185,8 +5211,11 @@
+ 	 * Warning: If activation failed after point of no return, it returns error
+ 	 * as 0 and pretends the call succeeded.
+ 	 */
+ 	error = exec_activate_image(imgp);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xb3U, (uint64_t)(uint32_t)error);
++	}
+ 	/* thread and task ref returned for vfexec case */
+ 
+ 	if (imgp->ip_new_thread != NULL) {
+ 		/*
+@@ -5199,8 +5228,11 @@
+ 		ml_thread_set_disable_user_jop(imgp->ip_new_thread, imgp->ip_flags & IMGPF_NOJOP ? TRUE : FALSE);
+ #endif
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xb4U, (uint64_t)(uint32_t)error);
++	}
+ 	if (!error) {
+ 		p = proc_exec_switch_task(current_proc(), p, old_task, new_task, imgp->ip_new_thread, &inherit);
+ 		/* proc ref returned */
+ 		should_release_proc_ref = TRUE;
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V60", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V61", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V60 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V61 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

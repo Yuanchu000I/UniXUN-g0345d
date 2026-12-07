@@ -1,0 +1,59 @@
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2188,6 +2188,25 @@
+ 
+ 	arm_set_user_tbi();
+ 
++	/* Allocate while phystokv still describes the active bootstrap mapping.
++	 * arm_vm_physmap_init publishes slid addresses before TTBR1 switches.
++	 * Advancing avail_start retains this page below first_avail for pmap.
++	 */
++	if ((avail_start & (ARM_PGBYTES - 1)) != 0 ||
++	    avail_start < args->topOfKernelData || avail_start < gPhysBase ||
++	    avail_start > real_avail_end || ARM_PGBYTES > real_avail_end - avail_start ||
++	    (avail_start & ARM_TTE_TABLE_MASK) != avail_start) {
++		panic("v102 diagnostic framebuffer table allocation bounds");
++	}
++	const pmap_paddr_t diagnostic_alloc_pa = avail_start;
++	tt_entry_t *diagnostic_alias_l2 = (tt_entry_t *)alloc_ptpage(FALSE);
++	const pmap_paddr_t diagnostic_alias_l2_pa = kvtophys((vm_offset_t)diagnostic_alias_l2);
++	if (avail_start != diagnostic_alloc_pa + ARM_PGBYTES ||
++	    diagnostic_alias_l2_pa != diagnostic_alloc_pa) {
++		panic("v102 diagnostic framebuffer table allocation invalid");
++	}
++	bzero(diagnostic_alias_l2, ARM_PGBYTES);
++
+ 	arm_vm_physmap_init(args);
+ 	/* Diagnostic vm_physmap_return: write a bounded band via the bootstrap TTBR0 map. */
+ 	__asm__ volatile(
+@@ -2205,9 +2224,9 @@
+ 	    "b.ne 1b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+-	/* Diagnostic alias: share the existing, bounded Device/XN framebuffer L2.
++	/* Diagnostic alias: use a dedicated Device/XN framebuffer L2.
+ 	 * This VA lies below the managed kernel ranges for this 39-bit profile.
+-	 * No memory allocation and no change to either original switch helper.
++	 * The bootstrap L2 may also hold legitimate kernel mappings.
+ 	 */
+ 	{
+ 		_Static_assert(ARM_PGBYTES == 4096 && ARM_TT_L1_SHIFT == 30 && ARM_TT_L2_SHIFT == 21,
+@@ -2234,12 +2253,12 @@
+ 			panic("v13 diagnostic framebuffer alias precondition");
+ 		}
+ 		const tt_entry_t *diagnostic_l2 = (const tt_entry_t *)((uintptr_t)boot_tte + (diagnostic_l2_pa - boot_ttep));
+-		for (unsigned int diagnostic_i = 0; diagnostic_i < TTE_PGENTRIES; ++diagnostic_i) {
+-			if (diagnostic_l2[diagnostic_i] != (diagnostic_i == 26 ? diagnostic_leaf : ARM_TTE_EMPTY)) {
+-				panic("v13 diagnostic framebuffer leaf mismatch");
+-			}
+-		}
+-		cpu_tte[2] = diagnostic_parent;
++		if (diagnostic_l2[26] != diagnostic_leaf) {
++			panic("v13 diagnostic framebuffer leaf mismatch");
++		}
++		diagnostic_alias_l2[26] = diagnostic_leaf;
++		__asm__ volatile("dsb ishst" : : : "memory");
++		cpu_tte[2] = diagnostic_alias_l2_pa | ARM_TTE_BOOT_TABLE;
+ 		__asm__ volatile("dsb sy" : : : "memory");
+ 	}
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);

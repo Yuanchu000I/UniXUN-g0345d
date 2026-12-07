@@ -1,0 +1,145 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1958,7 +1958,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V159 MAINT IRQ", 0);
++		g0345d_batch_cell("G0345D XNU V160 TIMER DAEMON", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -2105,9 +2105,41 @@
+ __attribute__((noinline)) void
+ g0345d_root_irq_stage(unsigned int stage, uint64_t value)
+ {
++ static uint64_t first_iar;
+  if (stage == 0x600U) { g0345d_gic_value("ROOT IRQ PC", value, 31); }
+- if (stage == 0x601U) { g0345d_gic_value("ROOT IRQ IAR", value, 32); }
+- g0345d_gic_value("ROOT IRQ STAGE", stage, 33);
++ if (stage == 0x601U) {
++  first_iar = value;
++  g0345d_gic_value("ROOT IRQ IAR", value, 32);
++ }
++ /* Cell33 keeps INTID even when continuation diagnostics reuse31/32. */
++ g0345d_gic_value("IRQ ID STAGE", ((first_iar & 0xffffffULL) << 32) | stage, 33);
++}
++
++/* V160: retained root-period daemon milestones and timer handler counts.
++ * Cell36 is TC MODE before arming; continuation writers do not reuse it.
++ * Only new daemon bits and timer counts1..8 / powers of two draw the grid.
++ * Relaxed atomics keep IRQ/thread updates; the multi-field screen is a sample,
++ * not a transaction. No changes to masks, timer programming or scheduler state.
++ */
++void g0345d_root_live_event(unsigned int kind, unsigned int value);
++__attribute__((noinline)) void
++g0345d_root_live_event(unsigned int kind, unsigned int value)
++{
++ static unsigned int daemon, timer_in, timer_done;
++ if (kind == 0U) {
++  unsigned int before = __atomic_fetch_or(&daemon, value, __ATOMIC_RELAXED);
++  if ((before & value) == value) { return; }
++ } else {
++  unsigned int n;
++  if (kind == 1U) { n = __atomic_add_fetch(&timer_in, 1U, __ATOMIC_RELAXED); }
++  else if (kind == 2U) { n = __atomic_add_fetch(&timer_done, 1U, __ATOMIC_RELAXED); }
++  else { return; }
++  if (n > 8U && (n & (n - 1U)) != 0U) { return; }
++ }
++ uint64_t bits = __atomic_load_n(&daemon, __ATOMIC_RELAXED) & 0xffffU;
++ uint64_t entered = __atomic_load_n(&timer_in, __ATOMIC_RELAXED) & 0xffffffU;
++ uint64_t completed = __atomic_load_n(&timer_done, __ATOMIC_RELAXED) & 0xffffffU;
++ g0345d_gic_value("ROOT LIVE", (bits << 48) | (entered << 24) | completed, 36);
+ }
+ 
+ /* V40: latest root-device lookup state shares the BSD diagnostic grid. */
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2101,6 +2101,7 @@
+ 
+ extern volatile uintptr_t g0345d_root_sleep_event;
+ extern void g0345d_root_irq_stage(unsigned int, uint64_t);
++extern void g0345d_root_live_event(unsigned int, unsigned int);
+ static uint32_t g0345d_root_irq_claimed;
+ void
+ sleh_irq(arm_saved_state_t *state)
+@@ -2133,11 +2134,13 @@
+ 		g0345d_gic_value("FIRST IAR1", iar, 26);
+ 		g0345d_trace("V35 first Group1 IRQ");
+ 	}
++	const boolean_t root_timer = g0345d_root_sleep_event != 0 && intid == 27U;
+ 	unsigned int type = (intid == 27U) ? DBG_INTR_TYPE_TIMER : DBG_INTR_TYPE_OTHER;
+ 	sleh_interrupt_handler_prologue(state, type);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(3U); }/*V85_END*/
+ 	if (intid == 27U) {
+ 		cdp->cpu_decrementer = -1;
+ 		INTERRUPT_MASKED_DEBUG_START(rtclock_intr, DBG_INTR_TYPE_TIMER);
++		if (root_timer) { g0345d_root_live_event(1U, 0U); }
+ 		if (root_irq) { g0345d_root_irq_stage(0x602U, intid); }
+ 		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_stage(0x10U); } /*V85_END*/rtclock_intr(TRUE);
+ 		if (root_irq) { g0345d_root_irq_stage(0x603U, intid); }/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x20U); }/*V85_END*/
+@@ -2171,6 +2174,7 @@
+ 	entropy_collect();
+ 	if (root_irq) { g0345d_root_irq_stage(0x605U, intid); }/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x40U); }/*V85_END*/
+ 	sleh_interrupt_handler_epilogue();
++	if (root_timer) { g0345d_root_live_event(2U, 0U); }
+ 	if (root_irq) { g0345d_root_irq_stage(0x606U, intid); }/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x50U); }/*V85_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_end(0x60U); }/*V85_END*//*V87_BEGIN*/ g0345d_irq_window_end(irq_window);/*V87_END*/
+ #if MACH_ASSERT
+ 	if (preemption_level != sleh_get_preemption_level()) {
+--- a/osfmk/kern/thread_call.c
++++ b/osfmk/kern/thread_call.c
+@@ -1907,17 +1907,23 @@
+  *	threads if appropriate (as determined by
+  *	thread_call_group_should_add_thread()).
+  */
++extern volatile uintptr_t g0345d_root_sleep_event;
++extern void g0345d_root_live_event(unsigned int, unsigned int);
+ static void
+ thread_call_daemon_continue(__unused void *arg,
+     __unused wait_result_t w)
+ {
++	const boolean_t traceDaemon = g0345d_root_sleep_event != 0;
++	if (traceDaemon) { g0345d_root_live_event(0U, 0x1U); }
+ 	do {
+ 		os_atomic_store(&thread_call_daemon_awake, false, relaxed);
+ 
+ 		for (int i = THREAD_CALL_INDEX_HIGH; i < THREAD_CALL_INDEX_MAX; i++) {
+ 			thread_call_group_t group = &thread_call_groups[i];
+ 
++			if (traceDaemon) { g0345d_root_live_event(0U, 0x2U); }
+ 			spl_t s = disable_ints_and_lock(group);
++			if (traceDaemon) { g0345d_root_live_event(0U, 0x4U); }
+ 
+ 			while (thread_call_group_should_add_thread(group)) {
+ 				group->active_count++;
+@@ -1930,15 +1936,20 @@
+ 			}
+ 
+ 			enable_ints_and_unlock(group, s);
++			if (traceDaemon) { g0345d_root_live_event(0U, 0x8U | (1U << (8U + i - THREAD_CALL_INDEX_HIGH))); }
+ 		}
+ 	} while (os_atomic_load(&thread_call_daemon_awake, relaxed));
+ 
++	if (traceDaemon) { g0345d_root_live_event(0U, 0x10U); }
+ 	waitq_assert_wait64(&daemon_waitq, CAST_EVENT64_T(&thread_call_daemon_awake), THREAD_UNINT, 0);
+ 
++	if (traceDaemon) { g0345d_root_live_event(0U, 0x20U); }
+ 	if (os_atomic_load(&thread_call_daemon_awake, relaxed)) {
+ 		clear_wait(current_thread(), THREAD_AWAKENED);
+ 	}
+ 
++	if (traceDaemon) { g0345d_root_live_event(0U, 0x40U); }
++	if (traceDaemon) { g0345d_root_live_event(0U, 0x80U); }
+ 	thread_block_parameter(thread_call_daemon_continue, NULL);
+ 	/* NOTREACHED */
+ }
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -3893,7 +3893,7 @@
+ 		new_thread = thread_select(self, processor, &reason);
+ 		thread_unlock(self);
+ 		if (traceMaint) {
+-			g0345d_gic_value("MAINT NEXT", (uint64_t)(uintptr_t)new_thread, 26);
++			g0345d_gic_value("TRACE NEXT", (uint64_t)(uintptr_t)new_thread, 26);
+ 			g0345d_maintenance_tile(7);
+ 		}
+ 		if (traceRoot) { g0345d_root_wait_event(0x343U, new_thread == self ? 1 : 0); }

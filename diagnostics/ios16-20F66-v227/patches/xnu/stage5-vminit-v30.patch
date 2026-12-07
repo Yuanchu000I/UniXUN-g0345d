@@ -1,0 +1,65 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V29", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V30", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -924,7 +924,9 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++	g0345d_trace("V30 KPRINTF dispatch enter");
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
++	g0345d_trace("V30 KPRINTF dispatch returned");
+ 	/* Diagnostic kprintf_startup_return: 16 rows x 540 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #54612\n"
+@@ -948,7 +950,9 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++	g0345d_trace("V30 first kprintf enter");
+ 	kprintf("kprintf initialized\n");
++	g0345d_trace("V30 first kprintf returned");
+ 
+ 	serialmode = 0;
+ 	if (PE_parse_boot_argn("serial", &serialmode, sizeof(serialmode))) {
+@@ -1011,7 +1015,9 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++	g0345d_trace("V30 PE_create_console enter");
+ 	PE_create_console();
++	g0345d_trace("V30 PE_create_console returned");
+ 	/* Diagnostic console_return: 16 rows x 540 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #10580\n"
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -398,6 +398,7 @@
+ void
+ kernel_startup_initialize_upto(startup_subsystem_id_t upto)
+ {
++	extern void g0345d_trace(const char *label);
+ 	struct startup_entry *cur = startup_entry_cur;
+ 
+ 	assert(startup_phase < upto);
+@@ -410,7 +411,13 @@
+ 		}
+ 		startup_phase = cur->subsystem - 1;
+ 		kernel_startup_log(cur->subsystem);
++		if (cur->subsystem == STARTUP_SUB_KPRINTF) {
++			g0345d_trace("V30 KPRINTF callback enter");
++		}
+ 		cur->func(cur->arg);
++		if (cur->subsystem == STARTUP_SUB_KPRINTF) {
++			g0345d_trace("V30 KPRINTF callback returned");
++		}
+ 		startup_entry_cur = ++cur;
+ 	}
+ 	kernel_startup_log(upto);

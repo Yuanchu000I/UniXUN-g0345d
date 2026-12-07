@@ -1,0 +1,271 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -79,6 +79,170 @@
+ extern struct g189_fb_state g189_fb;
+ }
+ 
++
++extern "C" {
++struct g224_blit_state {
++    volatile uint64_t blits;
++    volatile uint64_t stage;
++    volatile uint64_t surf_wh;
++    volatile uint64_t surf_bpr_fmt;
++    volatile uint64_t surf_nz_px;
++    volatile uint64_t surf_cap_id;
++};
++struct g224_blit_state g224_blit;
++}
++
++static uint8_t g224_rowbuf[16384];
++static volatile uint32_t g224_blit_busy = 0;
++static IOMemoryDescriptor *g224_fb_desc = nullptr;
++static IOMemoryMap *g224_fb_map = nullptr;
++static volatile uint8_t *g224_fb_va = nullptr;
++
++static void
++g224_ensure_fb_map(void)
++{
++    if (g224_fb_va != nullptr) return;
++    IOMemoryDescriptor *d = IOMemoryDescriptor::withPhysicalAddress(
++        (IOPhysicalAddress)0x83401000ULL, 1920UL * 3240UL, kIODirectionOut);
++    if (!d) {
++        __atomic_store_n(&g224_blit.stage, 0xE1ULL, __ATOMIC_RELEASE);
++        return;
++    }
++    IOMemoryMap *m = d->map();
++    if (!m) {
++        d->release();
++        __atomic_store_n(&g224_blit.stage, 0xE2ULL, __ATOMIC_RELEASE);
++        return;
++    }
++    IOVirtualAddress va = m->getVirtualAddress();
++    if (!va) {
++        m->release();
++        d->release();
++        __atomic_store_n(&g224_blit.stage, 0xE3ULL, __ATOMIC_RELEASE);
++        return;
++    }
++    g224_fb_desc = d;
++    g224_fb_map = m;
++    __atomic_store_n(&g224_fb_va, (volatile uint8_t *)(uintptr_t)va, __ATOMIC_RELEASE);
++}
++
++static void
++g224_blit_surface_id(uint32_t surface_id)
++{
++    if (surface_id == 0) return;
++    if (__atomic_exchange_n(&g224_blit_busy, 1U, __ATOMIC_ACQ_REL)) return;
++
++    __atomic_store_n(&g224_blit.stage, 1ULL, __ATOMIC_RELEASE);
++    g224_ensure_fb_map();
++    volatile uint8_t *fb = __atomic_load_n(&g224_fb_va, __ATOMIC_ACQUIRE);
++    if (!fb) {
++        __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++        return;
++    }
++
++    __atomic_store_n(&g224_blit.stage, 2ULL, __ATOMIC_RELEASE);
++    OSDictionary *match = IOService::serviceMatching("IOSurfaceRoot");
++    if (!match) {
++        __atomic_store_n(&g224_blit.stage, 0xE4ULL, __ATOMIC_RELEASE);
++        __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++        return;
++    }
++    IOService *root = IOService::copyMatchingService(match);
++    match->release();
++    if (!root) {
++        __atomic_store_n(&g224_blit.stage, 0xE5ULL, __ATOMIC_RELEASE);
++        __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++        return;
++    }
++
++    const uint8_t *rraw = (const uint8_t *)root;
++    OSObject * const *arr = *(OSObject * const * const *)(rraw + 192);
++    uint32_t cap = *(const uint32_t *)(rraw + 200);
++    __atomic_store_n(&g224_blit.surf_cap_id, ((uint64_t)cap << 32) | (uint64_t)surface_id, __ATOMIC_RELEASE);
++
++    OSObject *surf = nullptr;
++    if (arr != nullptr && surface_id < cap) {
++        OSObject *cand = arr[surface_id];
++        if (cand != nullptr && cand->getMetaClass() != nullptr &&
++            strcmp(cand->getMetaClass()->getClassName(), "IOSurface") == 0) {
++            cand->retain();
++            surf = cand;
++        }
++    }
++    root->release();
++
++    if (!surf) {
++        __atomic_store_n(&g224_blit.stage, 0xE6ULL, __ATOMIC_RELEASE);
++        __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++        return;
++    }
++
++    __atomic_store_n(&g224_blit.stage, 3ULL, __ATOMIC_RELEASE);
++    const uint8_t *sraw = (const uint8_t *)surf;
++    uint32_t w   = *(const uint32_t *)(sraw + 144);
++    uint32_t h   = *(const uint32_t *)(sraw + 148);
++    uint32_t bpr = *(const uint32_t *)(sraw + 152);
++    uint32_t fmt = *(const uint32_t *)(sraw + 164);
++    __atomic_store_n(&g224_blit.surf_wh, ((uint64_t)w << 32) | (uint64_t)h, __ATOMIC_RELEASE);
++    __atomic_store_n(&g224_blit.surf_bpr_fmt, ((uint64_t)bpr << 32) | (uint64_t)fmt, __ATOMIC_RELEASE);
++
++    OSObject *md_obj = *(OSObject * const *)(sraw + 40);
++    IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, md_obj);
++    if (!md || w == 0 || h == 0 || w > 4096U || h > 4096U || bpr < w * 4U || bpr > sizeof(g224_rowbuf)) {
++        __atomic_store_n(&g224_blit.stage, md ? 0xE8ULL : 0xE7ULL, __ATOMIC_RELEASE);
++        surf->release();
++        __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++        return;
++    }
++
++    uint32_t copy_w = (w < 1080U) ? w : 1080U;
++    uint32_t copy_h = (h < 1920U) ? h : 1920U;
++    IOByteCount md_len = md->getLength();
++    if (md_len < (IOByteCount)copy_h * (IOByteCount)bpr) {
++        copy_h = (uint32_t)(md_len / bpr);
++    }
++
++    __atomic_store_n(&g224_blit.stage, 4ULL, __ATOMIC_RELEASE);
++    uint32_t nz_px = 0;
++    uint32_t center_px = 0;
++    uint32_t cy = copy_h / 2U;
++    uint32_t cx = copy_w / 2U;
++
++    for (uint32_t y = 0; y < copy_h; y++) {
++        IOByteCount got = md->readBytes((IOByteCount)y * (IOByteCount)bpr, g224_rowbuf, copy_w * 4U);
++        if (got < copy_w * 4U) break;
++        volatile uint8_t *dst = fb + (size_t)y * 3240UL;
++        const uint8_t *src = g224_rowbuf;
++        for (uint32_t x = 0; x < copy_w; x++) {
++            uint8_t b0 = src[x * 4U + 0U];
++            uint8_t b1 = src[x * 4U + 1U];
++            uint8_t b2 = src[x * 4U + 2U];
++            if ((b0 | b1 | b2) != 0) nz_px++;
++            if (y == cy && x == cx) {
++                center_px = ((uint32_t)b2 << 16) | ((uint32_t)b1 << 8) | (uint32_t)b0;
++            }
++            dst[x * 3U + 0U] = b0;
++            dst[x * 3U + 1U] = b1;
++            dst[x * 3U + 2U] = b2;
++        }
++    }
++
++    /* Clean + invalidate D-cache across written framebuffer rows so MDSS scans out live pixels. */
++    uintptr_t c_start = ((uintptr_t)fb) & ~63UL;
++    uintptr_t c_end = (uintptr_t)fb + (size_t)copy_h * 3240UL;
++    for (; c_start < c_end; c_start += 64UL) {
++        __asm__ volatile("dc civac, %0" :: "r"(c_start) : "memory");
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++
++    __atomic_store_n(&g224_blit.surf_nz_px, ((uint64_t)nz_px << 32) | (uint64_t)center_px, __ATOMIC_RELEASE);
++    __atomic_store_n(&g224_blit.stage, 5ULL, __ATOMIC_RELEASE);
++    __atomic_add_fetch(&g224_blit.blits, 1ULL, __ATOMIC_RELEASE);
++
++    surf->release();
++    __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++}
++
+ class IOMobileFramebuffer;
+ 
+ class IOMobileFramebufferUserClient : public IOUserClient {
+@@ -164,13 +328,19 @@
+             __atomic_add_fetch(&g189_fb.fb_swaps, 1ULL, __ATOMIC_RELAXED);
+             if (args->structureInput && args->structureInputSize >= 264) {
+                 const uint8_t *b = (const uint8_t *)args->structureInput;
+-                uint32_t sid = 0, s0 = 0, s1 = 0, lmask = 0;
++                uint32_t sid = 0, s0 = 0, s1 = 0, s2 = 0, s3 = 0, lmask = 0;
+                 memcpy(&sid, b + 80, 4);
+                 memcpy(&s0, b + 84, 4);
+                 memcpy(&s1, b + 88, 4);
++                memcpy(&s2, b + 92, 4);
++                memcpy(&s3, b + 96, 4);
+                 memcpy(&lmask, b + 260, 4);
+                 __atomic_store_n(&g189_fb.fb_swap_w0, ((uint64_t)sid << 32) | (uint64_t)s1, __ATOMIC_RELAXED);
+                 __atomic_store_n(&g189_fb.fb_swap_w1, ((uint64_t)s0 << 32) | (uint64_t)lmask, __ATOMIC_RELEASE);
++                if (s0) g224_blit_surface_id(s0);
++                if (s1) g224_blit_surface_id(s1);
++                if (s2) g224_blit_surface_id(s2);
++                if (s3) g224_blit_surface_id(s3);
+             } else if (args->structureInput && args->structureInputSize >= 16) {
+                 uint64_t w0 = 0, w1 = 0;
+                 memcpy(&w0, args->structureInput, 8);
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1934,7 +1934,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V223 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V224 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -290,6 +290,15 @@
+     char trap_msg[136];
+ };
+ extern struct g214_sbt_state g214_sbt;
++struct g224_blit_state {
++    volatile uint64_t blits;
++    volatile uint64_t stage;
++    volatile uint64_t surf_wh;
++    volatile uint64_t surf_bpr_fmt;
++    volatile uint64_t surf_nz_px;
++    volatile uint64_t surf_cap_id;
++};
++extern struct g224_blit_state g224_blit;
+ 
+ static void
+ g188_render_slice(const char *prefix, const char *src, unsigned offset, unsigned cell)
+@@ -428,7 +437,17 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V223 SBUI", 223, 0);
++    if (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) > 0ULL) {
++        /* Live iOS 16.5 pixels are on screen! Only update compact 2-row top status bar (rows 0..63). */
++        g104_progress_cell("V224 LIVE", 224, 0);
++        g104_progress_cell("SW/BLIT",
++            (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) << 32) |
++            (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
++        g104_progress_cell("SURF W/H", __atomic_load_n(&g224_blit.surf_wh, __ATOMIC_ACQUIRE), 2);
++        g104_progress_cell("NZ/PX", __atomic_load_n(&g224_blit.surf_nz_px, __ATOMIC_ACQUIRE), 3);
++        return;
++    }
++    g104_progress_cell("V224 BLIT", 224, 0);
+     g104_progress_cell("FB REG/OPN",
+         (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
+         (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+@@ -493,8 +512,15 @@
+             upc = (sr && v13 > sr) ? (v13 - sr) : v13;
+             aux = (sr && v14 > sr) ? (v14 - sr) : v14;
+         }
+-        g104_progress_cell("SB UPC", upc, 12);
+-        g104_progress_cell("SB AUX", aux, 13);
++        if (upc || aux) {
++            g104_progress_cell("SB UPC", upc, 12);
++            g104_progress_cell("SB AUX", aux, 13);
++        } else {
++            g104_progress_cell("BLIT ST/C",
++                (__atomic_load_n(&g224_blit.stage, __ATOMIC_ACQUIRE) << 32) |
++                (__atomic_load_n(&g224_blit.surf_cap_id, __ATOMIC_ACQUIRE) & 0xffffffffULL), 12);
++            g104_progress_cell("SURF W/H", __atomic_load_n(&g224_blit.surf_wh, __ATOMIC_ACQUIRE), 13);
++        }
+     }
+     g188_render_slice("E1:", g188_bb.exec_list, 0, 14);
+     g188_render_slice("E2:", g188_bb.exec_list, 30, 15);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V223 SBUI", 0);
++		g0345d_batch_cell("G0345D XNU V224 BLIT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

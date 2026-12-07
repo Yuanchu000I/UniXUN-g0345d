@@ -1,0 +1,189 @@
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -3587,15 +3587,25 @@
+ 	int             error;
+ 	vm_size_t       blob_size;
+ 	uint32_t        sum;
+ 	boolean_t               anyCPU;
+-
++	int                     generation_check;
++
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x4bU, 0);
++	}
+ 	addr = 0;
+ 	blob = NULL;
+ 
+ 	cpusubtype &= ~CPU_SUBTYPE_MASK;
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x4cU, 0);
++	}
+ 	blob = ubc_cs_blob_get(vp, cputype, cpusubtype, macho_offset);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x4dU, blob != NULL);
++	}
+ 
+ 	if (blob != NULL) {
+ 		/* we already have a blob for this vnode and cpu(sub)type */
+ 		anyCPU = blob->csb_cpu_type == -1;
+@@ -3613,16 +3623,29 @@
+ 			goto out;
+ 		}
+ 
+ 		/* It matches the blob we want here, let's verify the version */
+-		if (!anyCPU && ubc_cs_generation_check(vp) == 0) {
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x4eU, 0);
++	}
++		generation_check = ubc_cs_generation_check(vp);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x4fU, (uint64_t)(int64_t)generation_check);
++	}
++		if (!anyCPU && generation_check == 0) {
+ 			/* No need to revalidate, we're good! */
+ 			ret = LOAD_SUCCESS;
+ 			goto out;
+ 		}
+ 
+ 		/* That blob may be stale, let's revalidate. */
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x50U, 0);
++	}
+ 		error = ubc_cs_blob_revalidate(vp, blob, imgp, 0, result->ip_platform);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x51U, (uint64_t)(int64_t)error);
++	}
+ 		if (error == 0) {
+ 			/* Revalidation succeeded, we're good! */
+ 			/* If we were revaliding a CS blob with any CPU arch we adjust it */
+ 			if (anyCPU) {
+@@ -3652,9 +3675,15 @@
+ 		 */
+ 		blob = NULL;
+ 	}
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x52U, 0);
++	}
+ 	if (lcp->cmdsize != sizeof(struct linkedit_data_command)) {
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x53U, 0);
++	}
+ 		ret = LOAD_BADMACHO;
+ 		goto out;
+ 	}
+ 
+@@ -3664,15 +3693,24 @@
+ 		goto out;
+ 	}
+ 
+ 	blob_size = lcp->datasize;
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x54U, (uint64_t)blob_size);
++	}
+ 	kr = ubc_cs_blob_allocate(&addr, &blob_size);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x55U, (uint64_t)(int64_t)kr);
++	}
+ 	if (kr != KERN_SUCCESS) {
+ 		ret = LOAD_NOSPACE;
+ 		goto out;
+ 	}
+ 
+ 	resid = 0;
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x56U, (uint64_t)lcp->datasize);
++	}
+ 	error = vn_rdwr(UIO_READ,
+ 	    vp,
+ 	    (caddr_t) addr,
+ 	    lcp->datasize,
+@@ -3681,23 +3719,33 @@
+ 	    0,
+ 	    kauth_cred_get(),
+ 	    &resid,
+ 	    current_proc());
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x57U, ((uint64_t)(uint32_t)error << 32) | (uint32_t)resid);
++	}
+ 	if (error || resid != 0) {
+ 		ret = LOAD_IOERROR;
+ 		goto out;
+ 	}
+ 
+-	if (ubc_cs_blob_add(vp,
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x58U, 0);
++	}
++	error = ubc_cs_blob_add(vp,
+ 	    result->ip_platform,
+ 	    cputype,
+ 	    cpusubtype,
+ 	    macho_offset,
+ 	    &addr,
+ 	    lcp->datasize,
+ 	    imgp,
+ 	    0,
+-	    &blob)) {
++	    &blob);
++	if (error) {
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x59U, (uint64_t)(uint32_t)error);
++	}
+ 		if (addr) {
+ 			ubc_cs_blob_deallocate(addr, blob_size);
+ 			addr = 0;
+ 		}
+@@ -3712,9 +3760,15 @@
+ 	ubc_cs_validation_bitmap_allocate( vp );
+ #endif
+ 
+ 	ret = LOAD_SUCCESS;
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x5aU, 0);
++	}
+ out:
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x5bU, (uint64_t)(int64_t)ret);
++	}
+ 	if (ret == LOAD_SUCCESS) {
+ 		if (blob == NULL) {
+ 			panic("success, but no blob!");
+ 		}
+@@ -3727,8 +3781,11 @@
+ 		ubc_cs_blob_deallocate(addr, blob_size);
+ 		addr = 0;
+ 	}
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x5cU, (uint64_t)(int64_t)ret);
++	}
+ 	return ret;
+ }
+ 
+ 
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V50", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V51", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V50 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V51 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
