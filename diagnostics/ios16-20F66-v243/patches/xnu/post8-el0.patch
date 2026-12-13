@@ -1,0 +1,89 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V83", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V84", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V83 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V84 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2379,17 +2379,16 @@
+ 
+ 	panic_with_thread_kernel_state("Invalid kernel stack pointer (probable corruption).", &context->ss);
+ }
+ 
+ 
+-/* V82: refine only the appended V81 measurement. Native source above
+- * retains its exact bytes and original __LINE__ values. Require the exact
+- * post-SP self-address publication and the original successful fault boundary.
+- * Capture all state before drawing; no saved-state/user-memory/policy writes.
+- * NEXT PC/FLEH avoid the legacy EXEC STEP/LOAD RC cells. Later FETCH labels
+- * may replace them and are independently useful evidence. IRQ ESR/FAR may
+- * be stale. NEXT DONE records the selected fault count after all six draws.
++/* V84: observe only the first eligible saved-EL0 exception after the
++ * selected abort counter reaches8. The hook runs before this entry's native
++ * handler, so POST8 DONE is the previously observed diagnostic fault count.
++ * Keep the historical exact arm/success/target gates and V83 display dedup.
++ * Capture all five fields before drawing. IRQ ESR/FAR can be stale.
++ * No per-count rearm, reset, saved-state/user-memory/IRQ/VM policy write.
+  */
+ uint64_t g0345d_after_sp_armed;
+ static uint32_t g0345d_next_entry_seen;
+ void g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler);
+ __attribute__((noinline)) void
+@@ -2400,24 +2399,25 @@
+ 	    !os_atomic_load(&g0345d_post_fault_ready, acquire) ||
+ 	    os_atomic_load(&g0345d_next_entry_seen, relaxed) ||
+ 	    !g0345d_trace_is_exec_target() || state == NULL || !is_saved_state64(state) ||
+ 	    !g0345d_trace_is_pid1()) { return; }
+ 	uint32_t fault_n = os_atomic_load(&g0345d_fault_seen, relaxed);
+-	if (fault_n == 0 ||
++	if (fault_n < 8U) { return; }
++	const uint64_t psr = get_saved_state_cpsr(state);
++	if (!PSR64_IS_USER64(psr) ||
+ 	    !os_atomic_cmpxchg(&g0345d_next_entry_seen, 0U, 1U, relaxed)) { return; }
+ 	const uint64_t pc = get_saved_state_pc(state);
+-	const uint64_t psr = get_saved_state_cpsr(state);
+ 	const uint64_t sp = get_saved_state_sp(state);
+ 	const uint64_t esr = get_saved_state_esr(state);
+ 	const uint64_t far = get_saved_state_far(state);
+-	g0345d_gic_value("NEXT FLEH", handler, 14);
+-	g0345d_gic_value("NEXT PC", pc, 15);
+-	g0345d_gic_value("NEXT PSR", psr, 17);
+-	g0345d_gic_value("NEXT SP", sp, 18);
+-	g0345d_gic_value("NEXT ESR", esr, 1);
+-	g0345d_gic_value("NEXT FAR", far, 37);
+-	g0345d_gic_value("NEXT DONE", fault_n, 36);
++	g0345d_gic_value("POST8 FLEH", handler, 14);
++	g0345d_gic_value("POST8 PC", pc, 15);
++	g0345d_gic_value("POST8 PSR", psr, 17);
++	g0345d_gic_value("POST8 SP", sp, 18);
++	g0345d_gic_value("POST8 ESR", esr, 1);
++	g0345d_gic_value("POST8 FAR", far, 37);
++	g0345d_gic_value("POST8 DONE", fault_n, 36);
+ }
+ 
+ /* V83: diagnostic bookkeeping only. A duplicate count returns without any
+  * framebuffer work or marker address. Counts never regress or reset here.
+  * One winning display attempt can still be incomplete; no completion claim.

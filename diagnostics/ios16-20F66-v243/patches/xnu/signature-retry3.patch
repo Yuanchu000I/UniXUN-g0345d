@@ -1,0 +1,183 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7603,8 +7603,13 @@
+ 	boolean_t require_success = FALSE;
+ 	int spawn = (imgp->ip_flags & IMGPF_SPAWN);
+ 	const int vfexec = 0;
+ 	os_reason_t signature_failure_reason = OS_REASON_NULL;
++	boolean_t g0345d_csb_present = FALSE;
++	const boolean_t g0345d_signature_pid1 = (p->p_pid == 1);
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe0U, (uint64_t)((uint32_t)error));
++	}
+ 
+ 	/*
+ 	 * Override inherited code signing flags with the
+ 	 * ones for the process that is being successfully
+@@ -7622,8 +7627,11 @@
+ 	if (proc_getcsflags(p) & CS_ENFORCEMENT) {
+ 		vm_map_cs_enforcement_set(get_task_map(proc_task(p)), TRUE);
+ 	} else {
+ 		vm_map_cs_enforcement_set(get_task_map(proc_task(p)), FALSE);
++	}
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe1U, (uint64_t)((proc_getcsflags(p) & (CS_HARD | CS_KILL | CS_ENFORCEMENT))));
+ 	}
+ 
+ 	/*
+ 	 * image activation may be failed due to policy
+@@ -7638,8 +7646,11 @@
+ 		unexpected_failure = TRUE;
+ 		goto done;
+ 	}
+ 
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe2U, (uint64_t)((imgp->ip_mac_return == 0 ? 1U : 0U)));
++	}
+ 	if (imgp->ip_cs_error != OS_REASON_NULL) {
+ 		signature_failure_reason = imgp->ip_cs_error;
+ 		imgp->ip_cs_error = OS_REASON_NULL;
+ 		error = EACCES;
+@@ -7650,8 +7661,11 @@
+ 	os_reason_t launch_constraint_reason;
+ 	if ((error = mac_proc_check_launch_constraints(p, imgp, &launch_constraint_reason)) != 0) {
+ 		signature_failure_reason = launch_constraint_reason;
+ 		goto done;
++	}
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe3U, (uint64_t)((uint32_t)error));
+ 	}
+ 
+ #if XNU_TARGET_OS_OSX
+ 	/* Check for platform passed in spawn attr if iOS binary is being spawned */
+@@ -7693,10 +7707,16 @@
+ 		}
+ 	}
+ #endif /* XNU_TARGET_OS_OSX */
+ 
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe4U, (uint64_t)(1U));
++	}
+ 	/* If the code signature came through the image activation path, we skip the
+ 	 * taskgated / externally attached path. */
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe5U, (uint64_t)(((imgp->ip_csflags & CS_SIGNED) ? 1U : 0U)));
++	}
+ 	if (imgp->ip_csflags & CS_SIGNED) {
+ 		error = 0;
+ 		goto done;
+ 	}
+@@ -7705,8 +7725,11 @@
+ 	 * attached (likely, but not necessarily by a previous run through the taskgated
+ 	 * path), or that will now be attached by taskgated. */
+ 
+ 	kr = task_get_task_access_port(proc_task(p), &port);
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe6U, (uint64_t)((uint32_t)kr));
++	}
+ 	if (KERN_SUCCESS != kr || !IPC_PORT_VALID(port)) {
+ 		error = 0;
+ 		if (require_success) {
+ 			KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+@@ -7725,8 +7748,11 @@
+ 	 * rpc call, taskgated died, mig server died etc.).
+ 	 */
+ 
+ 	kr = __EXEC_WAITING_ON_TASKGATED_CODE_SIGNATURE_UPCALL__(port, proc_getpid(p));
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe7U, (uint64_t)((uint32_t)kr));
++	}
+ 	switch (kr) {
+ 	case KERN_SUCCESS:
+ 		error = 0;
+ 		break;
+@@ -7749,8 +7775,9 @@
+ 
+ 	/* Only do this if exec_resettextvp() did not fail */
+ 	if (p->p_textvp != NULLVP) {
+ 		csb = ubc_cs_blob_get(p->p_textvp, -1, -1, p->p_textoff);
++		g0345d_csb_present = (csb != NULL);
+ 
+ 		if (csb != NULL) {
+ 			/* As the enforcement we can do here is very limited, we only allow things that
+ 			 * are the only reason why this code path still exists:
+@@ -7785,16 +7812,22 @@
+ 			}
+ 		}
+ 	}
+ 
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xe8U, (uint64_t)((g0345d_csb_present ? 1U : 0U)));
++	}
+ done:
+ 	if (0 == error) {
+ 		/*
+ 		 * Update the new process's signature-dependent process state.
+ 		 * state.
+ 		 */
+ 
+ 		error = proc_process_signature(p, &signature_failure_reason);
++		if (g0345d_signature_pid1) {
++			g0345d_userland_stage(0xe9U, (uint64_t)((uint32_t)error));
++		}
+ 	}
+ 
+ 	if (0 == error) {
+ 		/*
+@@ -7803,8 +7836,11 @@
+ 		 * but for the main thread the signature was not yet attached
+ 		 * at that time.
+ 		 */
+ 		kr = thread_process_signature(imgp->ip_new_thread, proc_get_task_raw(p));
++		if (g0345d_signature_pid1) {
++			g0345d_userland_stage(0xeaU, (uint64_t)((uint32_t)kr));
++		}
+ 
+ 		if (kr != KERN_SUCCESS) {
+ 			error = EINVAL;
+ 			signature_failure_reason = os_reason_create(OS_REASON_EXEC, EXEC_EXIT_REASON_MACHINE_THREAD);
+@@ -7841,14 +7877,20 @@
+ 			signature_failure_reason = OS_REASON_NULL;
+ 		}
+ 	}
+ 
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xebU, (uint64_t)((uint32_t)error));
++	}
+ 	if (port != IPC_PORT_NULL) {
+ 		ipc_port_release_send(port);
+ 	}
+ 
+ 	/* If we hit this, we likely would have leaked an exit reason */
+ 	assert(signature_failure_reason == OS_REASON_NULL);
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xecU, (uint64_t)((uint32_t)error));
++	}
+ 	return error;
+ }
+ 
+ /*
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V62", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V63", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V62 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V63 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

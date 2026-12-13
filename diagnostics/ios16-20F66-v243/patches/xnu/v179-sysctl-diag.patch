@@ -1,0 +1,339 @@
+--- a/bsd/kern/kern_newsysctl.c
++++ b/bsd/kern/kern_newsysctl.c
+@@ -1589,6 +1589,60 @@
+  * at, and return the resulting error code.
+  */
+ 
++#if defined(__arm64__) && defined(MSM8996)
++/* V179 read-only, lock-free PID 1 sysctl telemetry; never alters locking or policy. */
++struct g179_sysctl_state {
++	uint64_t step_cnt;
++	uint64_t mib01;
++	uint64_t mib23;
++	uint64_t len_flag;
++	uint64_t handler;
++	uint64_t err;
++	uint64_t oid_num;
++	char     namebuf[16];
++};
++struct g179_sysctl_state g179_sc;
++static uint32_t g179_sc_calls;
++
++static inline void
++g179_sc_step(uint32_t calls, uint32_t canonical, uint32_t step)
++{
++	uint64_t v = ((uint64_t)calls << 32) | ((uint64_t)(canonical & 1U) << 16) | (step & 0xffffU);
++	__atomic_store_n(&g179_sc.step_cnt, v, __ATOMIC_RELEASE);
++}
++
++static inline void
++g179_sc_name(const char *s)
++{
++	char tmp[16];
++	unsigned int n = 0;
++	if (s != NULL) {
++		while (n < 14U && s[n] != '\0') {
++			unsigned char ch = (unsigned char)s[n];
++			tmp[n] = (ch >= 0x20U && ch <= 0x7eU) ? (char)ch : '?';
++			n++;
++		}
++	}
++	while (n < 16U) {
++		tmp[n++] = '\0';
++	}
++	for (unsigned int k = 0; k < 16U; k++) {
++		__atomic_store_n(&g179_sc.namebuf[k], tmp[k], __ATOMIC_RELAXED);
++	}
++}
++
++static inline void
++g179_sc_mib(const int *m, size_t nlen)
++{
++	uint32_t m0 = (nlen > 0) ? (uint32_t)m[0] : 0U;
++	uint32_t m1 = (nlen > 1) ? (uint32_t)m[1] : 0U;
++	uint32_t m2 = (nlen > 2) ? (uint32_t)m[2] : 0U;
++	uint32_t m3 = (nlen > 3) ? (uint32_t)m[3] : 0U;
++	__atomic_store_n(&g179_sc.mib01, ((uint64_t)m0 << 32) | m1, __ATOMIC_RELEASE);
++	__atomic_store_n(&g179_sc.mib23, ((uint64_t)m2 << 32) | m3, __ATOMIC_RELEASE);
++}
++#endif
++
+ int
+ sysctl_root(boolean_t from_kernel, boolean_t string_is_canonical,
+     char *namestring, size_t namestringlen,
+@@ -1603,8 +1657,21 @@
+ 	boolean_t unlocked_node_found = FALSE;
+ 	boolean_t namestring_started = FALSE;
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	const boolean_t g179_pid1 = (!from_kernel && req != NULL && req->p != NULL && proc_pid(req->p) == 1);
++	const uint32_t g179_calls = g179_pid1 ? __atomic_load_n(&g179_sc_calls, __ATOMIC_RELAXED) : 0U;
++	const uint32_t g179_canon = string_is_canonical ? 1U : 0U;
++	if (g179_pid1) {
++		g179_sc_step(g179_calls, g179_canon, 0x04U);
++	}
++#endif
+ 	/* Get the read lock on the geometry */
+ 	lck_rw_lock_shared(&sysctl_geometry_lock);
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		g179_sc_step(g179_calls, g179_canon, 0x05U);
++	}
++#endif
+ 
+ 	if (string_is_canonical) {
+ 		/* namestring is actually canonical, name/namelen needs to be populated */
+@@ -1612,6 +1679,11 @@
+ 		if (error) {
+ 			goto err;
+ 		}
++#if defined(__arm64__) && defined(MSM8996)
++		if (g179_pid1) {
++			g179_sc_mib(name, namelen);
++		}
++#endif
+ 	}
+ 
+ 	it = sysctl_oid_iterator_begin(&sysctl__children);
+@@ -1767,8 +1839,28 @@
+ 		OSAddAtomic(1, &oid->oid_refcnt);
+ 	}
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		__atomic_store_n(&g179_sc.handler, (uint64_t)(uintptr_t)oid_handler, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.oid_num, (uint64_t)(uint32_t)oid->oid_number, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.len_flag,
++		    ((uint64_t)(uint32_t)oid->oid_kind << 32) | (((uint64_t)namelen & 0xffffU) << 16) |
++		    (unlocked_node_found ? 1U : 0U), __ATOMIC_RELEASE);
++		if (namestring != NULL && namestring[0] != '\0') {
++			g179_sc_name(namestring);
++		} else if (oid->oid_name != NULL) {
++			g179_sc_name(oid->oid_name);
++		}
++		g179_sc_step(g179_calls, g179_canon, 0x06U);
++	}
++#endif
+ 	lck_rw_done(&sysctl_geometry_lock);
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		g179_sc_step(g179_calls, g179_canon, 0x07U);
++	}
++#endif
+ #if CONFIG_MACF
+ 	if (!from_kernel) {
+ 		error = mac_system_check_sysctlbyname(kauth_cred_get(),
+@@ -1785,6 +1877,11 @@
+ 	}
+ #endif
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		g179_sc_step(g179_calls, g179_canon, 0x08U);
++	}
++#endif
+ 	/*
+ 	 * ...however, we still have to grab the mutex for those calls which
+ 	 * may be into code whose reentrancy is protected by it.
+@@ -1805,12 +1902,23 @@
+ 	    ptrauth_function_pointer_type_discriminator(typeof(oid_handler)));
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		g179_sc_step(g179_calls, g179_canon, 0x09U);
++	}
++#endif
+ 	if ((oid->oid_kind & CTLTYPE) == CTLTYPE_NODE) {
+ 		i = oid_handler(oid, name + indx, (int)(namelen - indx), req);
+ 	} else {
+ 		i = oid_handler(oid, oid->oid_arg1, oid->oid_arg2, req);
+ 	}
+ 	error = i;
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		__atomic_store_n(&g179_sc.err, (uint64_t)(int64_t)error, __ATOMIC_RELEASE);
++		g179_sc_step(g179_calls, g179_canon, 0x0aU);
++	}
++#endif
+ 
+ 	if (unlocked_node_found) {
+ 		lck_mtx_unlock(&sysctl_unlocked_node_lock);
+@@ -1845,6 +1953,12 @@
+ 
+ err:
+ 	lck_rw_done(&sysctl_geometry_lock);
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		__atomic_store_n(&g179_sc.err, (uint64_t)(int64_t)error, __ATOMIC_RELEASE);
++		g179_sc_step(g179_calls, g179_canon, 0x0bU);
++	}
++#endif
+ 	return error;
+ }
+ 
+@@ -1881,6 +1995,21 @@
+ 	char *namestring;
+ 	size_t namestringlen = MAXPATHLEN;
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	const boolean_t g179_pid1 = (p != NULL && proc_pid(p) == 1);
++	uint32_t g179_calls = 0U;
++	if (g179_pid1) {
++		g179_calls = __atomic_add_fetch(&g179_sc_calls, 1U, __ATOMIC_RELAXED);
++		__atomic_store_n(&g179_sc.err, ~0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.handler, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.oid_num, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.mib01, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.mib23, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.len_flag, ((uint64_t)uap->namelen & 0xffffU) << 16, __ATOMIC_RELEASE);
++		g179_sc_name("SYSCTL");
++		g179_sc_step(g179_calls, 0U, 0x01U);
++	}
++#endif
+ 	/*
+ 	 * all top-level sysctl names are non-terminal
+ 	 */
+@@ -1891,6 +2020,12 @@
+ 	if (error) {
+ 		return error;
+ 	}
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		g179_sc_mib(name, uap->namelen);
++		g179_sc_step(g179_calls, 0U, 0x02U);
++	}
++#endif
+ 
+ 	AUDIT_ARG(ctlname, name, uap->namelen);
+ 
+@@ -1923,6 +2058,11 @@
+ 		}
+ 	}
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		g179_sc_step(g179_calls, 0U, 0x03U);
++	}
++#endif
+ 	namestring = (char *)kalloc_data(namestringlen, Z_WAITOK);
+ 	if (!namestring) {
+ 		oldlen = 0;
+@@ -1964,6 +2104,21 @@
+ 	struct sysctl_req req;
+ 	int oid[CTL_MAXNAME];
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	const boolean_t g179_pid1 = (p != NULL && proc_pid(p) == 1);
++	uint32_t g179_calls = 0U;
++	if (g179_pid1) {
++		g179_calls = __atomic_add_fetch(&g179_sc_calls, 1U, __ATOMIC_RELAXED);
++		__atomic_store_n(&g179_sc.err, ~0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.handler, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.oid_num, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.mib01, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.mib23, 0ULL, __ATOMIC_RELEASE);
++		__atomic_store_n(&g179_sc.len_flag, ((uint64_t)uap->namelen & 0xffffU) << 16, __ATOMIC_RELEASE);
++		g179_sc_name("BYNAME");
++		g179_sc_step(g179_calls, 1U, 0x01U);
++	}
++#endif
+ 	if (uap->namelen >= MAXPATHLEN) { /* XXX arbitrary, undocumented */
+ 		return ENAMETOOLONG;
+ 	}
+@@ -1980,6 +2135,12 @@
+ 		return error;
+ 	}
+ 	name[namelen] = '\0';
++#if defined(__arm64__) && defined(MSM8996)
++	if (g179_pid1) {
++		g179_sc_name(name);
++		g179_sc_step(g179_calls, 1U, 0x02U);
++	}
++#endif
+ 
+ 	/* XXX
+ 	 * AUDIT_ARG(ctlname, name, uap->namelen);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -21,7 +21,18 @@
+ void g0345d_progress_terminal(uint32_t, uint64_t, uint64_t, uint64_t);
+ 
+ #define G103_RING 32U
+-#define G103_FRAMES 256U
++#define G103_FRAMES 2048U
++struct g179_sysctl_state {
++    uint64_t step_cnt;
++    uint64_t mib01;
++    uint64_t mib23;
++    uint64_t len_flag;
++    uint64_t handler;
++    uint64_t err;
++    uint64_t oid_num;
++    char     namebuf[16];
++};
++extern struct g179_sysctl_state g179_sc;
+ struct g103_record {
+     uint64_t seq, pair, pc, lr, esr, far, value, thread;
+     uint32_t kind;
+@@ -83,20 +94,28 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V105 PROGRESS", 105, 0);
++    g104_progress_cell("V179 SYSCTL", 179, 0);
+     g104_progress_cell("SEQ", g103.seq, 1);
+     g104_progress_cell("USER PC", g103.user_pc, 2);
+     g104_progress_cell("USER LR", g103.user_lr, 3);
+-    g104_progress_cell("USER THREAD", g103.thread, 4);
+-    g104_progress_cell("SYNC EC", g103.ec, 5);
+-    g104_progress_cell("SYNC ESR", g103.esr, 6);
+-    g104_progress_cell("SYNC FAR", g103.far, 7);
+-    g104_progress_cell("VM BEGIN", g103.vm_begin, 8);
+-    g104_progress_cell("VM DONE", g103.vm_done, 9);
+-    g104_progress_cell("VM TOKEN", g103.vm_token, 10);
+-    g104_progress_cell("VM PC", g103.vm_pc, 11);
+-    g104_progress_cell("VM RC", g103.vm_rc, 12);
+-    g104_progress_cell("VM PAIR", g103.vm_pair, 13);
++    g104_progress_cell("SC STEP", __atomic_load_n(&g179_sc.step_cnt, __ATOMIC_ACQUIRE), 4);
++    g104_progress_cell("SC MIB01", __atomic_load_n(&g179_sc.mib01, __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("SC MIB23", __atomic_load_n(&g179_sc.mib23, __ATOMIC_ACQUIRE), 6);
++    g104_progress_cell("SC LEN/FLG", __atomic_load_n(&g179_sc.len_flag, __ATOMIC_ACQUIRE), 7);
++    g104_progress_cell("SC HNDLR", __atomic_load_n(&g179_sc.handler, __ATOMIC_ACQUIRE), 8);
++    g104_progress_cell("SC ERR", __atomic_load_n(&g179_sc.err, __ATOMIC_ACQUIRE), 9);
++    {
++        char sc_name[16];
++        for (unsigned k = 0; k < 15U; k++) {
++            sc_name[k] = __atomic_load_n(&g179_sc.namebuf[k], __ATOMIC_RELAXED);
++        }
++        sc_name[15] = 0;
++        g104_progress_cell(sc_name[0] ? sc_name : "SC NAME",
++            __atomic_load_n(&g179_sc.oid_num, __ATOMIC_ACQUIRE), 10);
++    }
++    g104_progress_cell("VM BEGIN", g103.vm_begin, 11);
++    g104_progress_cell("VM DONE", g103.vm_done, 12);
++    g104_progress_cell("VM RC", g103.vm_rc, 13);
+     g104_progress_cell("SVC NR", g103.svc_nr, 14);
+     g104_progress_cell("BSD NR", g103.bsd_nr, 15);
+     g104_progress_cell("BSD ERR", g103.bsd_err, 16);
+@@ -106,7 +125,7 @@
+     g104_progress_cell("IRQ N", g103.irq_n, 26);
+     g104_progress_cell("IRQ IAR", g103.iar, 27);
+     g104_progress_cell("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
+-    g104_progress_cell("DRAW OF 100", g103.frames, 36);
++    g104_progress_cell("FRAMES", g103.frames, 36);
+     g104_progress_cell("STAGE", g103.stage, 37);
+     g104_progress_cell("SYNC N", g103.sync_n, 38);
+     g104_progress_cell("ENTRY PC", g103.entry, 39);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V175 ADT", 0);
++		g0345d_batch_cell("G0345D XNU V179 SYSCTL", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

@@ -1,0 +1,54 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -159,7 +159,8 @@
+                 return kIOReturnSuccess;
+             }
+             return kIOReturnBadArgument;
+-        case 5: /* SwapEnd: 1132-byte struct input */
++        case 5: /* SwapEnd (legacy struct) */
++        case 68: /* SwapEnd / SwapSetLayer submit */
+             __atomic_add_fetch(&g189_fb.fb_swaps, 1ULL, __ATOMIC_RELAXED);
+             if (args->structureInput && args->structureInputSize >= 16) {
+                 uint64_t w0 = 0, w1 = 0;
+@@ -248,7 +249,7 @@
+     fb->setProperty("display-width", 1080ULL, 32);
+     fb->setProperty("display-height", 1920ULL, 32);
+     fb->setProperty("IOMFBMaxSrcPixels", 1080ULL * 1920ULL, 32);
+-    fb->setProperty("IOMFBDisplayRefresh", 60ULL, 32);
++    /* Let QuartzCore use its clean 1/60s default (IOMFBDisplayRefresh expects a CFDictionary). */
+     fb->setProperty("DisplayWidth", 1080ULL, 32);
+     fb->setProperty("DisplayHeight", 1920ULL, 32);
+     fb->setProperty("IOMFBUUID", "47303334-3544-0000-0000-000000000001");
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1934,7 +1934,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V216 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V217 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -428,7 +428,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V216 CADSP", 216, 0);
++    g104_progress_cell("V217 SBUI", 217, 0);
+     g104_progress_cell("FB REG/OPN",
+         (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
+         (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V216 CADSP", 0);
++		g0345d_batch_cell("G0345D XNU V217 SBUI", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

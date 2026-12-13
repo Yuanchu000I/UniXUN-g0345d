@@ -1,0 +1,33 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V32", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V33", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -325,8 +325,19 @@
+ 
+ 	// Set priority masks and binary point for group 0
+ 	g0345d_trace("V32 ICC masks write enter");
++	g0345d_trace("V33 SRE verify enter");
++	uint64_t icc_sre_readback = __builtin_arm_rsr64("ICC_SRE_EL1");
++	if ((icc_sre_readback & ICC_SRE_SRE) == 0) {
++		g0345d_trace("V33 SRE disabled abort");
++		panic("G0345D: ICC_SRE_EL1.SRE did not enable");
++	}
++	g0345d_trace("V33 SRE enabled");
++	g0345d_trace("V33 BPR0 write enter");
+ 	__builtin_arm_wsr64("ICC_BPR0_EL1", 0);
++	g0345d_trace("V33 BPR0 write returned");
++	g0345d_trace("V33 PMR write enter");
+ 	__builtin_arm_wsr64("ICC_PMR_EL1", 0xFF);
++	g0345d_trace("V33 PMR write returned");
+ 	g0345d_trace("V32 ICC masks write returned");
+ 
+ 	// Set EOI mode of this processor

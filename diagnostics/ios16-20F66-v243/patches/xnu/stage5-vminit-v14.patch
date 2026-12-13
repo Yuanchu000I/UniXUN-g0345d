@@ -1,0 +1,98 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -746,6 +746,24 @@
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	arm_vm_init(xmaxmem, args);
++	/* Diagnostic vm_caller_return: checked TTBR1 Device alias. */
++	__asm__ volatile(
++	    "movz x9, #55936\n"
++	    "movk x9, #33600, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #255\n"
++	    "mov w12, #255\n"
++	    "mov w13, #255\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 
+ 	if (debug_boot_arg) {
+ 		patch_low_glo();
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2417,7 +2417,43 @@
+     }
+ #endif
+ #endif
++	/* Diagnostic vm_before_pmap: checked TTBR1 Device alias. */
++	__asm__ volatile(
++	    "movz x9, #25600\n"
++	    "movk x9, #33606, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #32\n"
++	    "mov w12, #208\n"
++	    "mov w13, #255\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 	pmap_bootstrap(dynamic_memory_begin);
++	/* Diagnostic vm_pmap_return: checked TTBR1 Device alias. */
++	__asm__ volatile(
++	    "movz x9, #63744\n"
++	    "movk x9, #33607, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #255\n"
++	    "mov w12, #160\n"
++	    "mov w13, #64\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ 
+ 	disable_preemption();
+ 
+@@ -2544,6 +2580,24 @@
+ 	first_avail = avail_start;
+ 	patch_low_glo_static_region(args->topOfKernelData, avail_start - args->topOfKernelData);
+ 	enable_preemption();
++	/* Diagnostic vm_tail_reached: checked TTBR1 Device alias. */
++	__asm__ volatile(
++	    "movz x9, #36352\n"
++	    "movk x9, #33609, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x10, #17280\n"
++	    "mov w11, #48\n"
++	    "mov w12, #255\n"
++	    "mov w13, #160\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
+ }
+ 
+ /*

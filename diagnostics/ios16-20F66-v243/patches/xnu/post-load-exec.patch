@@ -1,0 +1,157 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1357,8 +1357,12 @@
+ 	 * Any error path between here and the point where we commit to using
+ 	 * the new "map" (with swap_task_map()) should deallocate "map".
+ 	 */
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x83U, 0);
++	}
++
+ #ifndef KASAN
+ 	/*
+ 	 * Security: zone sanity checks on fresh boot or initproc re-exec.
+ 	 * launchd by design does not tear down its own service port on USR (rdar://72797967),
+@@ -1372,8 +1376,12 @@
+ 		zone_userspace_reboot_checks();
+ 	}
+ #endif
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x84U, 0);
++	}
++
+ 	proc_lock(p);
+ 	p->p_cputype = imgp->ip_origcputype;
+ 	p->p_cpusubtype = imgp->ip_origcpusubtype;
+ 	proc_setplatformdata(p, load_result.ip_platform, load_result.lr_min_sdk, load_result.lr_sdk);
+@@ -1389,8 +1397,11 @@
+ 		assert(!vm_map_is_alien(map));
+ 	}
+ #endif /* XNU_TARGET_OS_OSX */
+ 	proc_unlock(p);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x85U, 0);
++	}
+ 
+ 	/*
+ 	 * Set code-signing flags if this binary is signed, or if parent has
+ 	 * requested them on exec.
+@@ -1575,22 +1586,34 @@
+ 		os_atomic_or(&p->p_vfs_iopolicy, P_VFS_IOPOLICY_ALTLINK, relaxed);
+ 	}
+ #endif /* XNU_TARGET_OS_OSX */
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x86U, 0);
++	}
+ 	vm_map_exec(map, task, load_result.is_64bit_addr,
+ 	    (void *)p->p_fd.fd_rdir, cputype, cpu_subtype, reslide,
+ 	    (imgp->ip_flags & IMGPF_DRIVER) != 0,
+ 	    rsr_version);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x87U, 0);
++	}
+ 
+ 	/*
+ 	 * Close file descriptors which specify close-on-exec.
+ 	 */
+ 	fdt_exec(p, psa != NULL ? psa->psa_flags : 0, imgp->ip_new_thread, exec);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x88U, 0);
++	}
+ 
+ 	/*
+ 	 * deal with set[ug]id.
+ 	 */
+ 	error = exec_handle_sugid(imgp);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x89U, (uint64_t)(int64_t)error);
++	}
+ 	if (error) {
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+ 		    proc_getpid(p), OS_REASON_EXEC, EXEC_EXIT_REASON_SUGID_FAILURE, 0, 0);
+ 
+@@ -1617,9 +1640,15 @@
+ 	 * The map needs to be set on the target task which is different
+ 	 * than current task, thus swap_task_map is used instead of
+ 	 * vm_map_switch.
+ 	 */
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x8aU, 0);
++	}
+ 	old_map = swap_task_map(task, thread, map);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x8bU, 0);
++	}
+ #if MACH_ASSERT
+ 	/*
+ 	 * Reset the pmap's process info to prevent ledger checks
+ 	 * which might fail due to the ledgers being shared between
+@@ -1628,10 +1657,16 @@
+ 	vm_map_pmap_set_process(old_map, -1, "<old_map>");
+ #endif /* MACH_ASSERT */
+ 	vm_map_deallocate(old_map);
+ 	old_map = NULL;
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x8cU, 0);
++	}
+ 
+ 	lret = activate_exec_state(task, p, thread, &load_result);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x8dU, (uint64_t)(int64_t)lret);
++	}
+ 	if (lret != KERN_SUCCESS) {
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+ 		    proc_getpid(p), OS_REASON_EXEC, EXEC_EXIT_REASON_ACTV_THREADSTATE, 0, 0);
+ 
+@@ -1655,8 +1690,11 @@
+ 	if (!vfexec && !spawn && (p->p_lflag & P_LTRACED)) {
+ 		psignal(p, SIGTRAP);
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x8eU, (uint64_t)load_result.unixproc);
++	}
+ 	if (load_result.unixproc &&
+ 	    create_unix_stack(get_task_map(task),
+ 	    &load_result,
+ 	    p) != KERN_SUCCESS) {
+@@ -1671,8 +1709,12 @@
+ 			exec_failure_reason->osr_flags |= OS_REASON_FLAG_GENERATE_CRASH_REPORT;
+ 		}
+ 
+ 		goto badtoolate;
++	}
++
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x8fU, (uint64_t)load_result.unixproc);
+ 	}
+ 
+ 	/*
+ 	 * The load result will have already been munged by AMFI to include the
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V57", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V58", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V57 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V58 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

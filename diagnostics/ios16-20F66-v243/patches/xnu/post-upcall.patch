@@ -1,0 +1,67 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7779,14 +7779,23 @@
+ 		signature_failure_reason = os_reason_create(OS_REASON_EXEC, EXEC_EXIT_REASON_TASKGATED_OTHER);
+ 		unexpected_failure = TRUE;
+ 		goto done;
+ 	}
+ 
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xefU, (uint64_t)((uint32_t)kr));
++	}
+ 	/* Only do this if exec_resettextvp() did not fail */
+ 	if (p->p_textvp != NULLVP) {
++		if (g0345d_signature_pid1) {
++			g0345d_userland_stage(0xf0U, (uint64_t)(1U));
++		}
+ 		csb = ubc_cs_blob_get(p->p_textvp, -1, -1, p->p_textoff);
+ 		g0345d_csb_present = (csb != NULL);
++		if (g0345d_signature_pid1) {
++			g0345d_userland_stage(0xf1U, (uint64_t)(g0345d_csb_present ? 1U : 0U));
++		}
+ 
+ 		if (csb != NULL) {
+ 			/* As the enforcement we can do here is very limited, we only allow things that
+ 			 * are the only reason why this code path still exists:
+ 			 * Adhoc signed non-platform binaries without special cs_flags and without any
+@@ -7817,10 +7826,12 @@
+ 				printf("ignoring detached code signature on '%s' with cdhash '%s' "
+ 				    "because it is invalid, or not a simple adhoc signature.\n",
+ 				    p->p_name, cdhash_string);
+ 			}
+ 		}
++	} else if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xf0U, (uint64_t)(0U));
+ 	}
+ 
+ 	if (g0345d_signature_pid1) {
+ 		g0345d_userland_stage(0xe8U, (uint64_t)((g0345d_csb_present ? 1U : 0U)));
+ 	}
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V64", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V65", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V64 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V65 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }

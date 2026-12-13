@@ -1,0 +1,83 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V44", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V45", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V44 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V45 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -1840,3 +1840,21 @@
+ 		g0345d_gic_value("LOAD TRY", first, 18);
+ 	}
+ }
++
++/* V45: record the source of an ENOEXEC result without changing exec flow.
++ * Cells 16/17 are free; V44 loader cells 18/19 remain independent. */
++void g0345d_exec_stage(unsigned int, uint64_t, uint64_t);
++__attribute__((noinline)) void
++g0345d_exec_stage(unsigned int stage, uint64_t first, uint64_t second)
++{
++    if (stage == 1U) {
++        g0345d_gic_value("EXEC PERM", first, 16);
++        g0345d_gic_value("EXEC ERR", second, 17);
++    } else if (stage == 2U) {
++        first = (first << 32) | (second & 0xffffffffULL);
++        g0345d_gic_value("EXEC ACT", first, 16);
++    } else if (stage == 3U) {
++        first = (first << 32) | (second & 0xffffffffULL);
++        g0345d_gic_value("EXEC NONE", first, 17);
++    }
++}
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2128,6 +2128,8 @@
+  *	<ex_imgact>:???			[anything an imgact can return]
+  *	EDEADLK				Process is being terminated
+  */
++extern void g0345d_exec_stage(unsigned int, uint64_t, uint64_t);
++
+ static int
+ exec_activate_image(struct image_params *imgp)
+ {
+@@ -2197,6 +2199,9 @@
+ 	}
+ 
+ 	error = exec_check_permissions(imgp);
++	if (error == ENOEXEC && p->p_pid == 1) {
++		g0345d_exec_stage(1U, (uint64_t)imgp->ip_vattr->va_data_size, (uint64_t)(uint32_t)error);
++	}
+ 	if (error) {
+ 		goto bad;
+ 	}
+@@ -2228,6 +2233,9 @@
+ 	error = -1;
+ 	for (i = 0; error == -1 && execsw[i].ex_imgact != NULL; i++) {
+ 		error = (*execsw[i].ex_imgact)(imgp);
++		if (error == ENOEXEC && p->p_pid == 1) {
++			g0345d_exec_stage(2U, (uint64_t)i, (uint64_t)(uint32_t)error);
++		}
+ 
+ 		switch (error) {
+ 		/* case -1: not claimed: continue */
+@@ -2284,6 +2292,9 @@
+ 	}
+ 
+ 	if (error == -1) {
++		if (p->p_pid == 1) {
++			g0345d_exec_stage(3U, (uint64_t)i, (uint64_t)ENOEXEC);
++		}
+ 		error = ENOEXEC;
+ 	} else if (error == 0) {
+ 		if (imgp->ip_flags & IMGPF_INTERPRET && ndp->ni_vp) {

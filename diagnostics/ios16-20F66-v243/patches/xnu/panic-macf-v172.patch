@@ -1,0 +1,47 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V171 MACF", 0);
++		g0345d_batch_cell("G0345D XNU V172 PANIC", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1081,6 +1081,20 @@
+ {
+ #pragma clang diagnostic pop
+ #if defined(__arm64__) && defined(MSM8996)
++	{
++		static unsigned int g0345d_early_panic_once;
++		if (!g0345d_early_panic_once) {
++			g0345d_early_panic_once = 1U;
++			g0345d_gic_value("PANIC CALLER", (uint64_t)panic_caller, 36);
++			g0345d_gic_value("PANIC REASON", (uint64_t)reason, 37);
++			if (panic_format_str != NULL) {
++				g0345d_gic_value(panic_format_str, (uint64_t)(uintptr_t)panic_format_str, 38);
++			}
++			if (ctx != NULL) {
++				g0345d_gic_value("PANIC CTX", (uint64_t)(uintptr_t)ctx, 39);
++			}
++		}
++	}
+ 	if (g0345d_root_sleep_event != 0) {
+ 		g0345d_gic_value("PANIC CALLER", (uint64_t)panic_caller, 26);
+ 		g0345d_gic_value("PANIC FORMAT", (uint64_t)(uintptr_t)panic_format_str, 27);
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -8308,6 +8308,10 @@
+ 	if (result == KERN_SUCCESS) {
+ #if defined(__arm64__) && defined(MSM8996)
+ 		if (is_sec_ext) {
++			const char *kname = getIdentifierCString();
++			const char *kshort = kname ? strrchr(kname, '.') : NULL;
++			g0345d_batch_cell(kshort ? kshort + 1 : (kname ? kname : "?"), 34U);
++			g0345d_gic_value("STARTFN", (uint64_t)(uintptr_t)startfunc, 35U);
+ 			g0345d_batch_cell("SEC START ENTER", 33U);
+ 		}
+ #endif

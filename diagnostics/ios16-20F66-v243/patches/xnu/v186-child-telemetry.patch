@@ -1,0 +1,264 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V185 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V186 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+@@ -1865,6 +1865,95 @@
+     static const unsigned cells[]={4,5,8,9,12,13,0,35,36};
+     for (unsigned i=0;i<9;i++) if (i!=6) g0345d_gic_value(names[i],__atomic_load_n(&g167_cache_io[i],__ATOMIC_RELAXED),cells[i]);
+ }
++
++/* V186: bounded, lock-free child-process observer (exec / failed spawn / exit). Diagnostic only. */
++struct g186_child_state {
++    volatile uint64_t exec_n;
++    volatile uint64_t spawn_err_n;
++    volatile uint64_t exit_n;
++    volatile uint64_t bad_n;
++    volatile uint64_t last_spawn_err;
++    volatile uint64_t first_bad_reason;
++    volatile uint64_t last_reason;
++    uint32_t first_claim;
++    uint32_t busy;
++    char last_exec[34];
++    char first_bad[34];
++    char last_exit[34];
++    char last_err[34];
++};
++struct g186_child_state g186_child;
++
++static void
++g186_store_text(char *dst, const char *line)
++{
++    if (!__atomic_exchange_n(&g186_child.busy, 1U, __ATOMIC_ACQUIRE)) {
++        memcpy(dst, line, 33);
++        dst[33] = 0;
++        __atomic_store_n(&g186_child.busy, 0U, __ATOMIC_RELEASE);
++    }
++}
++
++void g186_note_exec(proc_t p);
++void g186_note_spawn_fail(proc_t p, user_addr_t upath, int err);
++
++void
++g186_note_exec(proc_t p)
++{
++    char line[34];
++    if (p == NULL) return;
++    __atomic_add_fetch(&g186_child.exec_n, 1ULL, __ATOMIC_RELAXED);
++    bzero(line, sizeof(line));
++    snprintf(line, sizeof(line), "EXEC %d %.22s", proc_getpid(p), p->p_comm);
++    g186_store_text(g186_child.last_exec, line);
++}
++
++void
++g186_note_spawn_fail(proc_t p, user_addr_t upath, int err)
++{
++    char path[128], line[34];
++    size_t done = 0, len;
++    const char *tail;
++    uint64_t n;
++    bzero(path, sizeof(path));
++    bzero(line, sizeof(line));
++    if (upath == USER_ADDR_NULL || copyinstr(upath, path, sizeof(path) - 1, &done) != 0) {
++        strlcpy(path, "?", sizeof(path));
++    }
++    len = strnlen(path, sizeof(path));
++    tail = len > 22 ? path + len - 22 : path;
++    n = __atomic_add_fetch(&g186_child.spawn_err_n, 1ULL, __ATOMIC_RELAXED);
++    __atomic_store_n(&g186_child.last_spawn_err,
++        (n << 32) | ((((uint64_t)(uint32_t)(p ? proc_getpid(p) : 0)) & 0xffffULL) << 16) |
++        (((uint64_t)(uint32_t)err) & 0xffffULL), __ATOMIC_RELEASE);
++    snprintf(line, sizeof(line), "SPWNF %d %s", err, tail);
++    g186_store_text(g186_child.last_err, line);
++}
++
++static void
++g186_note_exit(proc_t p, int rv)
++{
++    char line[34];
++    uint64_t ns, code, rsn;
++    if (p == NULL || p == initproc || p->p_posix_spawn_failed) return;
++    ns = p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0;
++    code = p->p_exit_reason ? p->p_exit_reason->osr_code : 0;
++    rsn = (ns << 32) | (code & 0xffffffffULL);
++    __atomic_add_fetch(&g186_child.exit_n, 1ULL, __ATOMIC_RELAXED);
++    __atomic_store_n(&g186_child.last_reason, rsn, __ATOMIC_RELEASE);
++    bzero(line, sizeof(line));
++    snprintf(line, sizeof(line), "EXIT %d %.14s %X", proc_getpid(p), p->p_comm, (unsigned)rv);
++    g186_store_text(g186_child.last_exit, line);
++    if (rv != 0) {
++        __atomic_add_fetch(&g186_child.bad_n, 1ULL, __ATOMIC_RELAXED);
++        if (!__atomic_exchange_n(&g186_child.first_claim, 1U, __ATOMIC_ACQ_REL)) {
++            bzero(line, sizeof(line));
++            snprintf(line, sizeof(line), "BAD1 %d %.14s %X", proc_getpid(p), p->p_comm, (unsigned)rv);
++            memcpy(g186_child.first_bad, line, 33);
++            __atomic_store_n(&g186_child.first_bad_reason, rsn, __ATOMIC_RELEASE);
++        }
++    }
++}
+ #endif
+ 
+ static void
+@@ -1943,6 +2032,7 @@
+ 		    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
+ 		    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
+ 	}
++	g186_note_exit(p, rv);
+ #endif
+ 	mach_exception_data_type_t code = 0, subcode = 0;
+ 	exception_type_t etype;
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -901,6 +901,11 @@
+ extern int use_panic_on_proc_spawn_fail;
+ #endif
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern void g186_note_exec(proc_t);
++extern void g186_note_spawn_fail(proc_t, user_addr_t, int);
++#endif
++
+ void
+ set_proc_name(struct image_params *imgp, proc_t p)
+ {
+@@ -921,6 +926,9 @@
+ 	bcopy((caddr_t)imgp->ip_ndp->ni_cnd.cn_nameptr, (caddr_t)p->p_comm,
+ 	    (unsigned)imgp->ip_ndp->ni_cnd.cn_namelen);
+ 	p->p_comm[imgp->ip_ndp->ni_cnd.cn_namelen] = '\0';
++#if defined(__arm64__) && defined(MSM8996)
++	g186_note_exec(p);
++#endif
+ 
+ #if DEVELOPMENT || DEBUG
+ 	/*
+@@ -4864,6 +4872,11 @@
+ 		ipc_importance_release(inherit);
+ 	}
+ 
++#if defined(__arm64__) && defined(MSM8996)
++	if (error) {
++		g186_note_spawn_fail(ap, uap->path, error);
++	}
++#endif
+ 	assert(exec_failure_reason == NULL);
+ 	return error;
+ }
+@@ -5496,6 +5509,11 @@
+ 	if (g0345d_outer_pid1) {
+ 		g0345d_userland_stage(0xc5U, (uint64_t)(error));
+ 	}
++#if defined(__arm64__) && defined(MSM8996)
++	if (error) {
++		g186_note_spawn_fail(p, uap->fname, error);
++	}
++#endif
+ 	uthread_set_exec_data(current_uthread(), NULL);
+ 	kfree_type(typeof(*__execve_data), __execve_data);
+ 
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -39,6 +39,37 @@
+ extern volatile uint64_t g182_pmgr_state;
+ extern volatile uint64_t g184_open_fail;
+ extern volatile uint64_t g185_vfs_ops;
++struct g186_child_state {
++    volatile uint64_t exec_n;
++    volatile uint64_t spawn_err_n;
++    volatile uint64_t exit_n;
++    volatile uint64_t bad_n;
++    volatile uint64_t last_spawn_err;
++    volatile uint64_t first_bad_reason;
++    volatile uint64_t last_reason;
++    uint32_t first_claim;
++    uint32_t busy;
++    char last_exec[34];
++    char first_bad[34];
++    char last_exit[34];
++    char last_err[34];
++};
++extern struct g186_child_state g186_child;
++extern int nprocs;
++void g0345d_batch_cell(const char *label, unsigned int cell);
++static void
++g186_text_cell(const char *src, unsigned cell)
++{
++    char line[34];
++    for (unsigned k = 0; k < 33U; k++) {
++        line[k] = __atomic_load_n(&src[k], __ATOMIC_RELAXED);
++    }
++    line[33] = 0;
++    if (!line[0]) { line[0] = '-'; line[1] = 0; }
++    if (!os_atomic_load(&g104_fault_claim, acquire)) {
++        g0345d_batch_cell(line, cell);
++    }
++}
+ extern void g181_wdt_pet(void);
+ struct g103_record {
+     uint64_t seq, pair, pc, lr, esr, far, value, thread;
+@@ -101,34 +132,28 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V185 ROOTV3", 185, 0);
++    g104_progress_cell("V186 CHILD", 186, 0);
+     g104_progress_cell("SEQ", g103.seq, 1);
+-    g104_progress_cell("USER PC", g103.user_pc, 2);
+-    g104_progress_cell("USER LR", g103.user_lr, 3);
+-    g104_progress_cell("SC STEP", __atomic_load_n(&g179_sc.step_cnt, __ATOMIC_ACQUIRE), 4);
+-    g104_progress_cell("PMGR ST", __atomic_load_n(&g182_pmgr_state, __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("EXEC N", __atomic_load_n(&g186_child.exec_n, __ATOMIC_ACQUIRE), 2);
++    g104_progress_cell("SPAWN ERR", __atomic_load_n(&g186_child.last_spawn_err, __ATOMIC_ACQUIRE), 3);
++    g104_progress_cell("EXIT N/BAD",
++        (__atomic_load_n(&g186_child.exit_n, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g186_child.bad_n, __ATOMIC_ACQUIRE) & 0xffffffffULL), 4);
++    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 5);
+     g104_progress_cell("WDT PETS", __atomic_load_n(&g181_wdt_pets, __ATOMIC_ACQUIRE), 6);
+-    g104_progress_cell("FCNTL ST", __atomic_load_n(&g181_fcntl_state, __ATOMIC_ACQUIRE), 7);
++    g186_text_cell(g186_child.last_exec, 7);
+     g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 8);
+     g104_progress_cell("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 9);
+-    {
+-        char sc_name[16];
+-        for (unsigned k = 0; k < 15U; k++) {
+-            sc_name[k] = __atomic_load_n(&g179_sc.namebuf[k], __ATOMIC_RELAXED);
+-        }
+-        sc_name[15] = 0;
+-        g104_progress_cell(sc_name[0] ? sc_name : "SC NAME",
+-            __atomic_load_n(&g179_sc.oid_num, __ATOMIC_ACQUIRE), 10);
+-    }
+-    g104_progress_cell("VM BEGIN", g103.vm_begin, 11);
+-    g104_progress_cell("VM DONE", g103.vm_done, 12);
+-    g104_progress_cell("AES STATE", __atomic_load_n(&g180_aes_state, __ATOMIC_ACQUIRE), 13);
++    g186_text_cell(g186_child.first_bad, 10);
++    g104_progress_cell("BAD1 RSN", __atomic_load_n(&g186_child.first_bad_reason, __ATOMIC_ACQUIRE), 11);
++    g186_text_cell(g186_child.last_exit, 12);
++    g104_progress_cell("LAST RSN", __atomic_load_n(&g186_child.last_reason, __ATOMIC_ACQUIRE), 13);
+     g104_progress_cell("SVC NR", g103.svc_nr, 14);
+     g104_progress_cell("BSD NR", g103.bsd_nr, 15);
+     g104_progress_cell("BSD ERR", g103.bsd_err, 16);
+-    g104_progress_cell("BSD X0", g103.bsd_x0, 17);
+-    g104_progress_cell("SVC RET X0", g103.svc_x0, 18);
+-    g104_progress_cell("RET N", g103.ret_n, 19);
++    g186_text_cell(g186_child.last_err, 17);
++    g104_progress_cell("USER PC", g103.user_pc, 18);
++    g104_progress_cell("FCNTL ST", __atomic_load_n(&g181_fcntl_state, __ATOMIC_ACQUIRE), 19);
+     g104_progress_cell("IRQ N", g103.irq_n, 26);
+     g104_progress_cell("IRQ IAR", g103.iar, 27);
+     g104_progress_cell("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V185 ROOTV3", 0);
++		g0345d_batch_cell("G0345D XNU V186 CHILD", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

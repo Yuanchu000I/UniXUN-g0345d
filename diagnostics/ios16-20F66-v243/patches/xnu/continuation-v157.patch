@@ -1,0 +1,162 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1954,7 +1954,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V156 THREAD SWITCH", 0);
++		g0345d_batch_cell("G0345D XNU V157 CONTINUATION", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -571,6 +571,14 @@
+     wait_result_t wresult,
+     boolean_t enable_interrupts)
+ {
++	const boolean_t traceNext = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_switch_next == (uintptr_t)current_thread();
++	if (traceNext) {
++		g0345d_root_wait_event(0x480U, (uint64_t)(uintptr_t)continuation);
++		g0345d_gic_value("CONT KSTACK", (uint64_t)current_thread()->machine.kstackptr, 28);
++		g0345d_gic_value("CONT IRQ", enable_interrupts ? 1 : 0, 27);
++		g0345d_root_wait_event(0x481U, (uint64_t)(uintptr_t)continuation);
++	}
+ #define call_continuation_kprintf(x...) \
+ 	/* kprintf("call_continuation_kprintf:" x) */
+ 
+--- a/osfmk/arm64/cswitch.s
++++ b/osfmk/arm64/cswitch.s
+@@ -288,13 +288,41 @@
+ 	.align	5
+ 	.globl	EXT(Call_continuation)
+ 
++
++/* V157: gated screen-only checkpoints for the selected continuation.
++ * No DAIF, scheduler, thread register or branch target changes.
++ * Preserve x0..x4/LR and 16-byte SP alignment across the diagnostic C call.
++ * x5..x18 are scratch at these specific insertion points. */
++.macro g0345d_cont_event step, value
++	adrp x9, EXT(g0345d_root_sleep_event)@page
++	ldr x9, [x9, EXT(g0345d_root_sleep_event)@pageoff]
++	cbz x9, Lg157_skip_\@
++	adrp x9, EXT(g0345d_root_switch_next)@page
++	ldr x9, [x9, EXT(g0345d_root_switch_next)@pageoff]
++	mrs x10, TPIDR_EL1
++	cmp x9, x10
++	b.ne Lg157_skip_\@
++	stp x0, x1, [sp, #-48]!
++	stp x2, x3, [sp, #16]
++	stp x4, lr, [sp, #32]
++	mov x1, \value
++	mov w0, #\step
++	bl EXT(g0345d_root_wait_event)
++	ldp x4, lr, [sp, #32]
++	ldp x2, x3, [sp, #16]
++	ldp x0, x1, [sp], #48
++Lg157_skip_\@:
++.endmacro
++
+ LEXT(Call_continuation)
++	g0345d_cont_event 0x490, x0
+ 	mrs		x4, TPIDR_EL1						// Get the current thread pointer
+ 
+ 	/* ARM64_TODO arm loads the kstack top instead of arg4. What should we use? */
+ 	ldr		x5, [x4, TH_KSTACKPTR]				// Get the top of the kernel stack
+ 	mov		sp, x5								// Set stack pointer
+ 	mov		fp, #0								// Clear the frame pointer
++	g0345d_cont_event 0x491, x0
+ 
+ 	set_process_dependent_keys_and_sync_context	x4, x5, x6, x7, w20
+ 
+@@ -303,10 +331,13 @@
+ 	mov x22, x2  //wait result
+ 
+ 	cbz x3, 1f
++	g0345d_cont_event 0x492, x20
+ 	mov x0, #1
+ 	bl EXT(ml_set_interrupts_enabled)
++	g0345d_cont_event 0x493, x20
+ 1:
+ 
++	g0345d_cont_event 0x494, x20
+ 	mov		x0, x21								// Set the first parameter
+ 	mov		x1, x22								// Set the wait result arg
+ #ifdef HAS_APPLE_PAC
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -6680,6 +6680,9 @@
+ sched_timeshare_maintenance_continue(void)
+ {
+ 	uint64_t        sched_tick_ctime, late_time;
++	const boolean_t traceNext = g0345d_root_sleep_event != 0 &&
++	    g0345d_root_switch_next == (uintptr_t)current_thread();
++	if (traceNext) { g0345d_root_wait_event(0x500U, (uint64_t)(uintptr_t)current_thread()); }
+ 
+ 	struct sched_update_scan_context scan_context = {
+ 		.earliest_bg_make_runnable_time = UINT64_MAX,
+@@ -6688,6 +6691,7 @@
+ 	};
+ 
+ 	sched_tick_ctime = mach_absolute_time();
++	if (traceNext) { g0345d_root_wait_event(0x501U, sched_tick_ctime); }
+ 
+ 	if (__improbable(sched_tick_last_abstime == 0)) {
+ 		sched_tick_last_abstime = sched_tick_ctime;
+@@ -6725,12 +6729,15 @@
+ 
+ 	sched_tick += sched_tick_delta;
+ 
++	if (traceNext) { g0345d_root_wait_event(0x502U, sched_tick_delta); }
+ 	update_vm_info();
++	if (traceNext) { g0345d_root_wait_event(0x503U, sched_tick_delta); }
+ 
+ 	/*
+ 	 *  Compute various averages.
+ 	 */
+ 	compute_averages(sched_tick_delta);
++	if (traceNext) { g0345d_root_wait_event(0x504U, sched_tick_delta); }
+ 
+ 	/*
+ 	 *  Scan the run queues for threads which
+@@ -6738,8 +6745,10 @@
+ 	 *  to report its latency.
+ 	 */
+ 	SCHED(thread_update_scan)(&scan_context);
++	if (traceNext) { g0345d_root_wait_event(0x505U, 0); }
+ 
+ 	SCHED(rt_runq_scan)(&scan_context);
++	if (traceNext) { g0345d_root_wait_event(0x506U, 0); }
+ 
+ 	uint64_t ctime = mach_absolute_time();
+ 
+@@ -6753,15 +6762,18 @@
+ 	    ctime - scan_context.earliest_rt_make_runnable_time : 0;
+ 
+ 	machine_max_runnable_latency(bg_max_latency, default_max_latency, realtime_max_latency);
++	if (traceNext) { g0345d_root_wait_event(0x507U, 0); }
+ 
+ 	/*
+ 	 * Check to see if the special sched VM group needs attention.
+ 	 */
+ 	sched_vm_group_maintenance();
++	if (traceNext) { g0345d_root_wait_event(0x508U, 0); }
+ 
+ #if __arm64__
+ 	/* Check to see if the recommended cores failsafe is active */
+ 	sched_recommended_cores_maintenance();
++	if (traceNext) { g0345d_root_wait_event(0x509U, 0); }
+ #endif /* __arm64__ */
+ 
+ 
+@@ -6777,7 +6789,9 @@
+ 	    sched_pri_shifts[TH_BUCKET_SHARE_FG], sched_pri_shifts[TH_BUCKET_SHARE_BG],
+ 	    sched_pri_shifts[TH_BUCKET_SHARE_UT], sched_pri_shifts[TH_BUCKET_SHARE_DF], 0);
+ 
++	if (traceNext) { g0345d_root_wait_event(0x50aU, 0); }
+ 	assert_wait((event_t)sched_timeshare_maintenance_continue, THREAD_UNINT);
++	if (traceNext) { g0345d_root_wait_event(0x50bU, 0); }
+ 	thread_block((thread_continue_t)sched_timeshare_maintenance_continue);
+ 	/*NOTREACHED*/
+ }

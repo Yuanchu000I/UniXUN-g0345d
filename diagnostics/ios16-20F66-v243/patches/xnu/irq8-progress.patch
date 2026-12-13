@@ -1,0 +1,221 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V84", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V85", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V84 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V85 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -179,11 +179,11 @@
+ 	}
+ 	g0345d_userland_stage(stage, value);
+ }
+ 
+ /* V72: diagnostic readiness; never controls the original exception path. */
+-static uint32_t g0345d_post_fault_ready;
++static uint32_t g0345d_post_fault_ready;/*V85_BEGIN*/ extern void fleh_irq(void); static void g0345d_irq_probe_arm(arm_saved_state_t *, uint64_t); static uint32_t g0345d_irq_probe_begin(arm_saved_state_t *); static void g0345d_irq_probe_iar(uint64_t); static void g0345d_irq_probe_stage(uint32_t); static void g0345d_irq_probe_end(uint32_t); static void g0345d_irq_probe_return(arm_saved_state_t *, uint32_t);/*V85_END*/
+ static void g0345d_post_fault_return_probe(arm_saved_state_t *state);
+ static void g0345d_post_fault_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far);
+ 
+ void g0345d_return_to_user_probe(arm_saved_state_t *state);
+ __attribute__((noinline)) void
+@@ -279,11 +279,11 @@
+ 	       g0345d_trace_is_exec_target() && state != NULL && is_saved_state64(state) &&
+ 	       PSR64_IS_USER64(get_saved_state_cpsr(state)) && g0345d_trace_is_pid1();
+ }
+ __attribute__((noinline)) static void
+ g0345d_post_fault_return_probe(arm_saved_state_t *state)
+-{
++{/*V85_BEGIN*/ g0345d_irq_probe_return(state, 0U);/*V85_END*/
+ 	if (!g0345d_post_fault_context(state)) {
+ 		return;
+ 	}
+ 	if (!g0345d_claim_fault_draw(&g0345d_post_return_seen)) { return; }
+ 	g0345d_gic_value("RETURN PC", get_saved_state_pc(state), 11);
+@@ -319,11 +319,11 @@
+ 	}
+ }
+ /* V78: return an address only after both late draws have returned. */
+ uint64_t g0345d_return_marker_address(void); uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state); static uint32_t g0345d_late_drawn_fault;
+ __attribute__((noinline)) uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state)
+-{
++{/*V85_BEGIN*/ g0345d_irq_probe_return(state, 1U);/*V85_END*/
+ 	if (!g0345d_post_fault_context(state) || !g0345d_claim_fault_draw(&g0345d_late_drawn_fault)) { return 0; }
+ 	g0345d_gic_value("LATE PC", get_saved_state_pc(state), 38);
+ 	g0345d_gic_value("LATE N", os_atomic_load(&g0345d_fault_seen, relaxed), 39);
+ 	return g0345d_return_marker_address();
+ }
+@@ -2068,60 +2068,60 @@
+ sleh_irq(arm_saved_state_t *state)
+ {
+ #if defined(MSM8996) && HAS_GIC_V3
+ 	/* GICv3 Group1 NS arrives as IRQ. The normal vector assembly still
+ 	 * provides the saved state and interrupt stack. No diagnostic VBAR. */
+-	cpu_data_t *cdp = getCpuDatap();
++	/*V85_BEGIN*/uint32_t irq_probe = g0345d_irq_probe_begin(state); /*V85_END*/cpu_data_t *cdp = getCpuDatap();
+ #if MACH_ASSERT
+ 	int preemption_level = sleh_get_preemption_level();
+ #endif
+ 	uint64_t iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
+ 	__builtin_arm_isb(ISB_SY);
+-	uint32_t intid = (uint32_t)iar & 0xFFFFFFU;
++	uint32_t intid = (uint32_t)iar & 0xFFFFFFU;/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_iar(iar); }/*V85_END*/
+ 	/* Only 1020..1023 are special IDs; >=8192 may be an actual LPI. */
+ 	if (intid >= 1020U && intid <= 1023U) {
+-		return;
++		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_end(0xf0U); } /*V85_END*/return;
+ 	}
+ 	static unsigned int first_irq, first_timer;
+ 	if (!first_irq) {
+ 		first_irq = 1;
+ 		g0345d_gic_value("FIRST IAR1", iar, 26);
+ 		g0345d_trace("V35 first Group1 IRQ");
+ 	}
+ 	unsigned int type = (intid == 27U) ? DBG_INTR_TYPE_TIMER : DBG_INTR_TYPE_OTHER;
+-	sleh_interrupt_handler_prologue(state, type);
++	sleh_interrupt_handler_prologue(state, type);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(3U); }/*V85_END*/
+ 	if (intid == 27U) {
+ 		cdp->cpu_decrementer = -1;
+ 		INTERRUPT_MASKED_DEBUG_START(rtclock_intr, DBG_INTR_TYPE_TIMER);
+-		rtclock_intr(TRUE);
++		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_stage(0x10U); } /*V85_END*/rtclock_intr(TRUE);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x20U); }/*V85_END*/
+ 		INTERRUPT_MASKED_DEBUG_END();
+ 	} else if (intid >= 32U && cdp->interrupt_handler != NULL) {
+-		cdp->interrupt_handler(cdp->interrupt_target, cdp->interrupt_refCon,
+-		    cdp->interrupt_nub, cdp->interrupt_source);
++		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_stage(0x11U); } /*V85_END*/cdp->interrupt_handler(cdp->interrupt_target, cdp->interrupt_refCon,
++		    cdp->interrupt_nub, cdp->interrupt_source);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x21U); }/*V85_END*/
+ 	} else {
+ 		/* There is no GIC SGI sender/IPI implementation on this board.
+ 		 * Complete the acknowledged interrupt, then report the unsupported
+ 		 * source instead of calling a null callback or claiming it handled. */
+ 		__asm__ volatile("dsb sy" ::: "memory");
+ 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 		__builtin_arm_isb(ISB_SY);
+-		g0345d_gic_value("UNHANDLED ID", intid, 29);
++		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_stage(0xe1U); } /*V85_END*/g0345d_gic_value("UNHANDLED ID", intid, 29);
+ 		g0345d_trace("V35 unhandled IRQ abort");
+ 		panic("G0345D: unhandled Group1 INTID %u", intid);
+ 	}
+ 	/* Timer/device deassertion must complete before priority drop and
+ 	 * deactivation, otherwise the level interrupt can be re-pended. */
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+-	__builtin_arm_isb(ISB_SY);
++	__builtin_arm_isb(ISB_SY);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x30U); }/*V85_END*/
+ 	if (intid == 27U && !first_timer) {
+ 		first_timer = 1;
+ 		g0345d_gic_value("TIMER EOI DONE", 1, 27);
+ 		g0345d_trace("V35 timer IRQ EOI returned");
+ 	}
+-	entropy_collect();
+-	sleh_interrupt_handler_epilogue();
++	entropy_collect();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x40U); }/*V85_END*/
++	sleh_interrupt_handler_epilogue();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x50U); }/*V85_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_end(0x60U); }/*V85_END*/
+ #if MACH_ASSERT
+ 	if (preemption_level != sleh_get_preemption_level()) {
+ 		panic("G0345D: IRQ changed preemption level");
+ 	}
+ #endif
+@@ -2406,11 +2406,11 @@
+ 	if (!PSR64_IS_USER64(psr) ||
+ 	    !os_atomic_cmpxchg(&g0345d_next_entry_seen, 0U, 1U, relaxed)) { return; }
+ 	const uint64_t pc = get_saved_state_pc(state);
+ 	const uint64_t sp = get_saved_state_sp(state);
+ 	const uint64_t esr = get_saved_state_esr(state);
+-	const uint64_t far = get_saved_state_far(state);
++	const uint64_t far = get_saved_state_far(state);/*V85_BEGIN*/ g0345d_irq_probe_arm(state, handler);/*V85_END*/
+ 	g0345d_gic_value("POST8 FLEH", handler, 14);
+ 	g0345d_gic_value("POST8 PC", pc, 15);
+ 	g0345d_gic_value("POST8 PSR", psr, 17);
+ 	g0345d_gic_value("POST8 SP", sp, 18);
+ 	g0345d_gic_value("POST8 ESR", esr, 1);
+@@ -2432,5 +2432,66 @@
+ 		previous = os_atomic_load(seen, relaxed);
+ 		if (fault_n == 0 || previous >= fault_n) { return FALSE; }
+ 	} while (!os_atomic_cmpxchg(seen, previous, fault_n, relaxed));
+ 	return TRUE;
+ }
++
++/* V85: bounded selected IRQ progress. Two non-owning diagnostic state words;
++ * no reset, interrupt acknowledge/reconfiguration, native-state or VM writes.
++ * Phase0 unclaimed,1 native IRQ selected,2 C epilogue returned,3 return hook,
++ * 4 late hook. Phase2 precedes optional MACH_ASSERT preemption validation and
++ * its diagnostic draw completion. These are attempts, not completion flags.
++ */
++static uint64_t g0345d_irq_selected_state;
++static uint32_t g0345d_irq_progress_phase;
++__attribute__((noinline)) static void
++g0345d_irq_probe_arm(arm_saved_state_t *state, uint64_t handler)
++{
++    if (handler == (uint64_t)(uintptr_t)&fleh_irq) {
++        os_atomic_store(&g0345d_irq_selected_state, (uint64_t)(uintptr_t)state, release);
++    }
++}
++__attribute__((noinline)) static void
++g0345d_irq_probe_stage(uint32_t stage)
++{
++    g0345d_gic_value("IRQ8 STEP", stage, 16);
++}
++__attribute__((noinline)) static uint32_t
++g0345d_irq_probe_begin(arm_saved_state_t *state)
++{
++    if (state == NULL || os_atomic_load(&g0345d_irq_selected_state, acquire) != (uint64_t)(uintptr_t)state ||
++        !g0345d_post_fault_context(state) ||
++        !os_atomic_cmpxchg(&g0345d_irq_progress_phase, 0U, 1U, relaxed)) { return 0; }
++    g0345d_irq_probe_stage(1U);
++    return 1U;
++}
++__attribute__((noinline)) static void
++g0345d_irq_probe_iar(uint64_t iar)
++{
++    g0345d_gic_value("IRQ8 IAR", iar, 19);
++    g0345d_irq_probe_stage(2U);
++}
++__attribute__((noinline)) static void
++g0345d_irq_probe_end(uint32_t stage)
++{
++    os_atomic_store(&g0345d_irq_progress_phase, 2U, release);
++    g0345d_irq_probe_stage(stage);
++}
++__attribute__((noinline)) static void
++g0345d_irq_probe_return(arm_saved_state_t *state, uint32_t late)
++{
++    uint32_t expected = late ? 3U : 2U;
++    if (os_atomic_load(&g0345d_irq_progress_phase, acquire) != expected || state == NULL ||
++        os_atomic_load(&g0345d_irq_selected_state, acquire) != (uint64_t)(uintptr_t)state ||
++        !g0345d_post_fault_context(state) ||
++        !os_atomic_cmpxchg(&g0345d_irq_progress_phase, expected, expected + 1U, relaxed)) { return; }
++    const uint64_t pc = get_saved_state_pc(state);
++    const uint64_t psr = get_saved_state_cpsr(state);
++    if (late) {
++        g0345d_gic_value("IRQ8 LATEPC", pc, 32);
++        g0345d_irq_probe_stage(0x80U);
++    } else {
++        g0345d_gic_value("IRQ8 RETPC", pc, 30);
++        g0345d_gic_value("IRQ8 RETPSR", psr, 31);
++        g0345d_irq_probe_stage(0x70U);
++    }
++}

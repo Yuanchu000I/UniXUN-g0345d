@@ -1,0 +1,118 @@
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -119,9 +119,55 @@
+ 
+ 		gicr_size = gicr_size_prop;
+ 	}
++	/* Diagnostic gic_mapped: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #60800\n"
++	    "movk x9, #33611, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #0\n"
++	    "mov w12, #144\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 	// Find the redistributor for this processor
+ 	vm_offset_t gicr_pe_base = find_gicr_pe_base();
++	/* Diagnostic gicr_pe_found: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #61610\n"
++	    "movk x9, #33611, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #255\n"
++	    "mov w12, #224\n"
++	    "mov w13, #0\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 	// MSM8996 firmware does not complete the GICR WAKER sleep handshake.
+ 	// v19 proved that keeping the wake write/spin loop without a deadline still
+@@ -132,6 +178,29 @@
+ 	gicr_write32(GICR_IGROUPR0, 0x81FFFFFF);
+ 
+ 	// Enable PPI 27
++	/* Diagnostic gicr_configured: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #62420\n"
++	    "movk x9, #33611, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #224\n"
++	    "mov w12, #80\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	gicr_write32(GICR_ISENABLER0, (1 << 27));
+ 
+ 	// Enable system register access
+@@ -153,6 +222,29 @@
+ 	uint32_t gicd_ctlr = gicd_read32(GICD_CTLR);
+ 	gicd_ctlr |= GICD_CTLR_ENABLEGRP0;
+ 	gicd_write32(GICD_CTLR, gicd_ctlr);
++	/* Diagnostic gicd_ctlr_written: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #63230\n"
++	    "movk x9, #33611, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #80\n"
++	    "mov w12, #255\n"
++	    "mov w13, #64\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	__builtin_arm_wsr64("ICC_IGRPEN0_EL1", 1);
+ 	__builtin_arm_isb(ISB_SY);
+ }

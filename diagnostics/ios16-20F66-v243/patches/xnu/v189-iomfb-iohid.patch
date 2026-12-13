@@ -1,0 +1,457 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -53,6 +53,192 @@
+ const OSSymbol * gIOProgressBackbufferKey;
+ OSSet *          gIORemoveOnReadProperties;
+ 
++
++#if defined(__arm64__) && defined(MSM8996)
++#include <libkern/c++/OSBoolean.h>
++#include <libkern/c++/OSNumber.h>
++#include <libkern/c++/OSString.h>
++
++extern "C" {
++struct g189_fb_state {
++    volatile uint64_t iohid_reg;
++    volatile uint64_t fb_reg;
++    volatile uint64_t fb_opens;
++    volatile uint64_t fb_calls;
++    volatile uint64_t fb_swaps;
++    volatile uint64_t fb_sels_lo;
++    volatile uint64_t fb_sels_hi;
++    volatile uint64_t fb_last;
++    volatile uint64_t fb_swap_w0;
++    volatile uint64_t fb_swap_w1;
++    volatile uint32_t bb_abrt_claim;
++    volatile uint32_t bb_abrt_cnt;
++    volatile uint64_t bb_lr[4];
++    volatile uint64_t bb_sr_slide;
++};
++extern struct g189_fb_state g189_fb;
++}
++
++class IOMobileFramebuffer;
++
++class IOMobileFramebufferUserClient : public IOUserClient {
++    OSDeclareDefaultStructors(IOMobileFramebufferUserClient);
++    IOService *fOwner;
++    mach_port_t fNotifyPort;
++    uint32_t fSwapSeq;
++public:
++    virtual bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) override {
++        if (!IOUserClient::initWithTask(owningTask, securityID, type, properties)) {
++            return false;
++        }
++        fOwner = nullptr;
++        fNotifyPort = MACH_PORT_NULL;
++        fSwapSeq = 0;
++        return true;
++    }
++    virtual bool start(IOService *provider) override {
++        if (!IOUserClient::start(provider)) {
++            return false;
++        }
++        fOwner = provider;
++        return fOwner != nullptr;
++    }
++    virtual IOReturn clientClose(void) override {
++        terminate();
++        return kIOReturnSuccess;
++    }
++    virtual IOReturn registerNotificationPort(mach_port_t port, UInt32 type __unused, io_user_reference_t refCon __unused) override {
++        fNotifyPort = port;
++        return kIOReturnSuccess;
++    }
++    virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++        IOExternalMethodDispatch *dispatch __unused, OSObject *target __unused, void *reference __unused) override {
++        __atomic_add_fetch(&g189_fb.fb_calls, 1ULL, __ATOMIC_RELAXED);
++        if (selector < 64U) {
++            __atomic_fetch_or(&g189_fb.fb_sels_lo, 1ULL << selector, __ATOMIC_RELAXED);
++        } else if (selector < 128U) {
++            __atomic_fetch_or(&g189_fb.fb_sels_hi, 1ULL << (selector - 64U), __ATOMIC_RELAXED);
++        }
++        uint64_t in_sc = args ? args->scalarInputCount : 0;
++        uint64_t out_sc = args ? args->scalarOutputCount : 0;
++        uint64_t in_st = args ? args->structureInputSize : 0;
++        __atomic_store_n(&g189_fb.fb_last,
++            ((uint64_t)selector << 32) | ((in_sc & 0xffULL) << 24) |
++            ((out_sc & 0xffULL) << 16) | (in_st & 0xffffULL), __ATOMIC_RELEASE);
++
++        if (!args) {
++            return kIOReturnBadArgument;
++        }
++        if (args->scalarOutput && args->scalarOutputCount) {
++            bzero(args->scalarOutput, args->scalarOutputCount * sizeof(uint64_t));
++        }
++        if (args->structureOutput && args->structureOutputSize) {
++            bzero(args->structureOutput, args->structureOutputSize);
++        }
++
++        switch (selector) {
++        case 8: /* GetDisplaySize: 0 in, 2 scalar out (width, height) */
++            if (args->scalarOutput && args->scalarOutputCount >= 2) {
++                args->scalarOutput[0] = 1080ULL;
++                args->scalarOutput[1] = 1920ULL;
++                args->scalarOutputCount = 2;
++                return kIOReturnSuccess;
++            }
++            return kIOReturnBadArgument;
++        case 7: /* GetID: 0 in, 1 scalar out */
++            if (args->scalarOutput && args->scalarOutputCount >= 1) {
++                args->scalarOutput[0] = 1ULL;
++                args->scalarOutputCount = 1;
++                return kIOReturnSuccess;
++            }
++            return kIOReturnBadArgument;
++        case 4: /* SwapBegin: 0 in, 1 scalar out (swap_id) */
++            if (args->scalarOutput && args->scalarOutputCount >= 1) {
++                args->scalarOutput[0] = (uint64_t)(++fSwapSeq);
++                args->scalarOutputCount = 1;
++                return kIOReturnSuccess;
++            }
++            return kIOReturnBadArgument;
++        case 5: /* SwapEnd: 1132-byte struct input */
++            __atomic_add_fetch(&g189_fb.fb_swaps, 1ULL, __ATOMIC_RELAXED);
++            if (args->structureInput && args->structureInputSize >= 16) {
++                uint64_t w0 = 0, w1 = 0;
++                memcpy(&w0, args->structureInput, 8);
++                memcpy(&w1, (const uint8_t *)args->structureInput + 8, 8);
++                __atomic_store_n(&g189_fb.fb_swap_w0, w0, __ATOMIC_RELAXED);
++                __atomic_store_n(&g189_fb.fb_swap_w1, w1, __ATOMIC_RELEASE);
++            }
++            return kIOReturnSuccess;
++        case 6: /* SwapWait / SwapSignal */
++            return kIOReturnSuccess;
++        case 3: /* GetLayerDefaultSurface -> unsupported so compositor allocates via IOSurfaceRoot */
++            return kIOReturnUnsupported;
++        case 72: /* EnableVSyncNotifications */
++            return kIOReturnSuccess;
++        default:
++            /* Safe zeroed success for auxiliary queries (dot pitch, color, brightness, etc.) */
++            return kIOReturnSuccess;
++        }
++    }
++};
++
++OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
++
++class IOMobileFramebuffer : public IOService {
++    OSDeclareDefaultStructors(IOMobileFramebuffer);
++public:
++    virtual IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type, IOUserClient **handler) override {
++        if (!handler) return kIOReturnBadArgument;
++        IOMobileFramebufferUserClient *uc = new IOMobileFramebufferUserClient;
++        if (!uc) return kIOReturnNoMemory;
++        if (!uc->initWithTask(owningTask, securityID, type, nullptr) ||
++            !uc->attach(this) ||
++            !uc->start(this)) {
++            uc->release();
++            return kIOReturnError;
++        }
++        __atomic_add_fetch(&g189_fb.fb_opens, 1ULL, __ATOMIC_RELEASE);
++        *handler = uc;
++        return kIOReturnSuccess;
++    }
++};
++
++OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
++
++extern "C" void
++g0345d_register_mobile_fb(IOService *provider)
++{
++    if (!provider) return;
++    IOMobileFramebuffer *fb = new IOMobileFramebuffer;
++    if (!fb) return;
++    if (!fb->init(nullptr)) {
++        fb->release();
++        return;
++    }
++    fb->setName("IOMobileFramebuffer");
++    fb->setProperty("IOClass", "IOMobileFramebuffer");
++    fb->setProperty("IOUserClientClass", "IOMobileFramebufferUserClient");
++    fb->setProperty("BuiltIn", kOSBooleanTrue);
++    fb->setProperty("canvas-width", 1080ULL, 32);
++    fb->setProperty("canvas-height", 1920ULL, 32);
++    fb->setProperty("canvas_width", 1080ULL, 32);
++    fb->setProperty("canvas_height", 1920ULL, 32);
++    fb->setProperty("IOMFBDisplayRefresh", 60ULL, 32);
++    fb->setProperty("IOMFBUUID", "47303334-3544-0000-0000-000000000001");
++    if (!fb->attach(provider)) {
++        fb->release();
++        return;
++    }
++    if (!fb->start(provider)) {
++        fb->detach(provider);
++        fb->release();
++        return;
++    }
++    fb->registerService();
++    __atomic_store_n(&g189_fb.fb_reg, 1ULL, __ATOMIC_RELEASE);
++}
++#endif
++
+ extern "C" {
+ void InitIOKit(void *dtTop);
+ void ConfigureIOKit(void);
+@@ -585,6 +771,7 @@
+ #if defined(__arm64__) && defined(MSM8996)
+ 	g0345d_register_soft_aes(gRootNub);
+ 	g0345d_register_soft_pmgr_nub(gRootNub);
++	g0345d_register_mobile_fb(gRootNub);
+ #endif
+ 
+ #if !NO_KEXTD
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -1010,6 +1010,13 @@
+  * Register instance - publish it for matching
+  */
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern "C" {
++extern volatile uint64_t g188_iosurface_reg;
++extern volatile uint64_t g189_fb;
++}
++#endif
++
+ void
+ IOService::registerService( IOOptionBits options )
+ {
+@@ -1021,9 +1028,13 @@
+ 	enum { kMaxChars    = 63 };
+ 
+ #if defined(__arm64__) && defined(MSM8996)
+-	extern volatile uint64_t g188_iosurface_reg;
+-	if (getMetaClass() && strcmp(getMetaClass()->getClassName(), "IOSurfaceRoot") == 0) {
+-		__atomic_add_fetch(&g188_iosurface_reg, 1ULL, __ATOMIC_RELEASE);
++	if (getMetaClass()) {
++		const char *cn = getMetaClass()->getClassName();
++		if (strcmp(cn, "IOSurfaceRoot") == 0) {
++			__atomic_add_fetch(&g188_iosurface_reg, 1ULL, __ATOMIC_RELEASE);
++		} else if (strncmp(cn, "IOHID", 5) == 0) {
++			__atomic_add_fetch(&g189_fb, 1ULL, __ATOMIC_RELEASE);
++		}
+ 	}
+ #endif
+ 	IORegistryEntry * parent = this;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V188 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V189 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+@@ -1933,6 +1933,23 @@
+ };
+ struct g188_bb_state g188_bb;
+ volatile uint64_t g188_iosurface_reg = 0;
++struct g189_fb_state {
++    volatile uint64_t iohid_reg;
++    volatile uint64_t fb_reg;
++    volatile uint64_t fb_opens;
++    volatile uint64_t fb_calls;
++    volatile uint64_t fb_swaps;
++    volatile uint64_t fb_sels_lo;
++    volatile uint64_t fb_sels_hi;
++    volatile uint64_t fb_last;
++    volatile uint64_t fb_swap_w0;
++    volatile uint64_t fb_swap_w1;
++    volatile uint32_t bb_abrt_claim;
++    volatile uint32_t bb_abrt_cnt;
++    volatile uint64_t bb_lr[4];
++    volatile uint64_t bb_sr_slide;
++};
++struct g189_fb_state g189_fb;
+ 
+ static void
+ g188_append_unique(char *buf, size_t bufsz, const char *needle, const char *tag)
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -1111,6 +1111,12 @@
+ 		error = EINVAL;
+ 		goto out;
+ 	}
++#if defined(__arm64__) && defined(MSM8996)
++	if (signum == SIGABRT && p != NULL && strncmp(p->p_comm, "backboardd", 10) == 0) {
++		extern void g189_note_bb_sigabrt(void);
++		g189_note_bb_sigabrt();
++	}
++#endif
+ 
+ 	uth = (struct uthread *)get_bsdthread_info(target_act);
+ 
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1294,6 +1294,43 @@
+ 	__builtin_unreachable();
+ }
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern struct g189_fb_state g189_fb;
++void g189_note_bb_sigabrt(void);
++void
++g189_note_bb_sigabrt(void)
++{
++	__atomic_add_fetch(&g189_fb.bb_abrt_cnt, 1U, __ATOMIC_RELAXED);
++	if (__atomic_exchange_n(&g189_fb.bb_abrt_claim, 1U, __ATOMIC_ACQ_REL)) {
++		return;
++	}
++	arm_saved_state_t *ss = find_user_regs(current_thread());
++	if (!ss) {
++		return;
++	}
++	uint64_t lr0 = get_saved_state_lr(ss);
++	uint64_t fp = get_saved_state_reg(ss, 29);
++	__atomic_store_n(&g189_fb.bb_lr[0], lr0, __ATOMIC_RELAXED);
++	for (unsigned i = 1; i < 4U; i++) {
++		uint64_t frame[2] = {0, 0};
++		if (fp == 0 || (fp & 7ULL) != 0 || fp >= 0x800000000000ULL) {
++			break;
++		}
++		if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
++			break;
++		}
++		__atomic_store_n(&g189_fb.bb_lr[i], frame[1], __ATOMIC_RELAXED);
++		if (frame[0] <= fp) {
++			break;
++		}
++		fp = frame[0];
++	}
++	__atomic_store_n(&g189_fb.bb_sr_slide,
++	    (uint64_t)(int64_t)current_task()->task_shared_region_slide,
++	    __ATOMIC_RELEASE);
++}
++#endif
++
+ static void
+ handle_breakpoint(arm_saved_state_t *state, uint32_t esr __unused)
+ {
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -103,6 +103,23 @@
+ };
+ extern struct g188_bb_state g188_bb;
+ extern volatile uint64_t g188_iosurface_reg;
++struct g189_fb_state {
++    volatile uint64_t iohid_reg;
++    volatile uint64_t fb_reg;
++    volatile uint64_t fb_opens;
++    volatile uint64_t fb_calls;
++    volatile uint64_t fb_swaps;
++    volatile uint64_t fb_sels_lo;
++    volatile uint64_t fb_sels_hi;
++    volatile uint64_t fb_last;
++    volatile uint64_t fb_swap_w0;
++    volatile uint64_t fb_swap_w1;
++    volatile uint32_t bb_abrt_claim;
++    volatile uint32_t bb_abrt_cnt;
++    volatile uint64_t bb_lr[4];
++    volatile uint64_t bb_sr_slide;
++};
++extern struct g189_fb_state g189_fb;
+ 
+ static void
+ g188_render_slice(const char *prefix, const char *src, unsigned offset, unsigned cell)
+@@ -241,45 +258,20 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V188 IOSURF", 188, 0);
+-    g104_progress_cell("IOSURF REG", __atomic_load_n(&g188_iosurface_reg, __ATOMIC_ACQUIRE), 1);
+-    g188_render_slice("E1:", g188_bb.exec_list, 0, 2);
+-    g188_render_slice("E2:", g188_bb.exec_list, 30, 3);
+-    {
+-        /* Render first 2 rows of live table into cells 4 and 5 */
+-        char rows[2][34];
+-        unsigned r = 0, pos = 3;
+-        rows[0][0] = 'L'; rows[0][1] = '1'; rows[0][2] = ':'; rows[0][3] = 0;
+-        rows[1][0] = 'L'; rows[1][1] = '2'; rows[1][2] = ':'; rows[1][3] = 0;
+-        for (unsigned i = 0; i < 16U && r < 2U; i++) {
+-            int32_t pid = __atomic_load_n(&g187_st.live[i].pid, __ATOMIC_RELAXED);
+-            if (pid <= 0) continue;
+-            char item[24]; unsigned n = 0; char d[10]; unsigned dn = 0;
+-            uint32_t v = (uint32_t)pid;
+-            do { d[dn++] = (char)('0' + (v % 10U)); v /= 10U; } while (v && dn < 10U);
+-            while (dn > 0 && n < 22U) item[n++] = d[--dn];
+-            if (n < 22U) item[n++] = ':';
+-            for (unsigned c = 0; c < 11U && n < 22U; c++) {
+-                char ch = __atomic_load_n(&g187_st.live[i].comm[c], __ATOMIC_RELAXED);
+-                if (!ch) break;
+-                item[n++] = (ch >= 32 && ch <= 126) ? ch : '?';
+-            }
+-            item[n] = 0;
+-            unsigned need = (pos > 3U ? 1U : 0U) + n;
+-            if (pos + need > 33U) { r++; if (r >= 2U) break; pos = 3; need = n; }
+-            if (pos > 3U) rows[r][pos++] = ' ';
+-            for (unsigned k = 0; k < n && pos < 33U; k++) rows[r][pos++] = item[k];
+-            rows[r][pos] = 0;
+-        }
+-        if (!os_atomic_load(&g104_fault_claim, acquire)) {
+-            g0345d_batch_cell(rows[0], 4);
+-            g0345d_batch_cell(rows[1], 5);
+-        }
+-    }
+-    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 6);
+-    g104_progress_cell("EXEC/EXIT",
+-        (__atomic_load_n(&g186_child.exec_n, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g186_child.exit_n, __ATOMIC_ACQUIRE) & 0xffffffffULL), 7);
++    g104_progress_cell("V189 IOMFB", 189, 0);
++    g104_progress_cell("IOSURF/HID",
++        (__atomic_load_n(&g188_iosurface_reg, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.iohid_reg, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
++    g104_progress_cell("FB REG/OPN",
++        (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 2);
++    g104_progress_cell("FB CALL/SW",
++        (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 3);
++    g104_progress_cell("FB SELS LO", __atomic_load_n(&g189_fb.fb_sels_lo, __ATOMIC_ACQUIRE), 4);
++    g104_progress_cell("FB SELS HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("FB LAST", __atomic_load_n(&g189_fb.fb_last, __ATOMIC_ACQUIRE), 6);
++    g188_render_slice("E1:", g188_bb.exec_list, 0, 7);
+     {
+         uint64_t b_ex = __atomic_load_n(&g188_bb.bb_exec_n, __ATOMIC_ACQUIRE);
+         uint64_t b_xt = __atomic_load_n(&g188_bb.bb_exit_n, __ATOMIC_ACQUIRE);
+@@ -289,18 +281,18 @@
+             ((b_ex & 0xffffULL) << 48) | ((b_xt & 0xffffULL) << 32) |
+             ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 8);
+     }
+-    g104_progress_cell("BB RSN", __atomic_load_n(&g188_bb.bb_last_rsn, __ATOMIC_ACQUIRE), 9);
+-    g104_progress_cell("BB TRAP PC", __atomic_load_n(&g188_bb.bb_trap_pc, __ATOMIC_ACQUIRE), 10);
+-    g104_progress_cell("BB TRAP LR", __atomic_load_n(&g188_bb.bb_trap_lr, __ATOMIC_ACQUIRE), 11);
++    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 9);
++    g104_progress_cell("BB LR0", __atomic_load_n(&g189_fb.bb_lr[0], __ATOMIC_ACQUIRE), 10);
++    g104_progress_cell("BB LR1", __atomic_load_n(&g189_fb.bb_lr[1], __ATOMIC_ACQUIRE), 11);
++    g104_progress_cell("BB LR2", __atomic_load_n(&g189_fb.bb_lr[2], __ATOMIC_ACQUIRE), 12);
++    g104_progress_cell("BB LR3", __atomic_load_n(&g189_fb.bb_lr[3], __ATOMIC_ACQUIRE), 13);
+     {
+-        uint64_t sr = __atomic_load_n(&g188_bb.bb_trap_sr_slide, __ATOMIC_ACQUIRE);
++        uint64_t sr = __atomic_load_n(&g189_fb.bb_sr_slide, __ATOMIC_ACQUIRE);
+         if (!sr) sr = __atomic_load_n(&g187_st.trap_sr_slide, __ATOMIC_ACQUIRE);
+-        g104_progress_cell("SR SLIDE", sr, 12);
++        g104_progress_cell("SR SLIDE", sr, 14);
+     }
+-    g104_progress_cell("BB MH", __atomic_load_n(&g188_bb.bb_mh, __ATOMIC_ACQUIRE), 13);
+-    g186_text_cell(g188_bb.bb_open, 14);
+-    g186_text_cell(g187_st.bad_list, 15);
+-    g186_text_cell(g188_bb.bad_list2, 16);
++    g104_progress_cell("BB MH", __atomic_load_n(&g188_bb.bb_mh, __ATOMIC_ACQUIRE), 15);
++    g186_text_cell(g187_st.bad_list, 16);
+     g104_progress_cell("WDT PETS", __atomic_load_n(&g181_wdt_pets, __ATOMIC_ACQUIRE), 17);
+     {
+         uint64_t tcnt = __atomic_load_n(&g187_st.trap_cnt, __ATOMIC_ACQUIRE);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V188 IOSURF", 0);
++		g0345d_batch_cell("G0345D XNU V189 IOMFB", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

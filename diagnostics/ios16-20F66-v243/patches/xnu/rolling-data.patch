@@ -1,0 +1,90 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V74", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V75", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V74 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V75 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -226,25 +226,21 @@
+ 	g0345d_gic_value("USER PSR", get_saved_state_cpsr(state), 32);
+ 	g0345d_gic_value("USER SP", get_saved_state_sp(state), 17);
+ 	g0345d_userland_stage(0x100U, esr);
+ }
+ 
+-/* V74: first target-thread data-abort handler only; original VM policy stays. */
++/* V75: rolling target-thread data-abort observation; original VM policy stays. */
+ static uint32_t g0345d_fault_seen;
+-static uint32_t g0345d_fault_stage_seen[6];
+ 
+ __attribute__((noinline)) static void
+ g0345d_user_fault_stage(unsigned int stage, uint64_t value)
+ {
+ 	if (stage < 0x107U || stage > 0x10cU ||
+ 	    !g0345d_trace_is_exec_target() || !g0345d_trace_is_pid1() ||
+ 	    !os_atomic_load(&g0345d_fault_seen, relaxed)) {
+ 		return;
+ 	}
+-	if (!os_atomic_cmpxchg(&g0345d_fault_stage_seen[stage - 0x107U], 0U, 1U, relaxed)) {
+-		return;
+-	}
+ 	if (stage == 0x109U) {
+ 		g0345d_gic_value("VM RC", value, 10);
+ 	}
+ 	g0345d_gic_value("FAULT STEP", ((uint64_t)stage << 32) | (value & 0xffffffffULL), 9);
+ 	/* V72: publish only after the selected original success boundary was drawn. */
+@@ -254,23 +250,27 @@
+ }
+ 
+ __attribute__((noinline)) static boolean_t
+ g0345d_begin_user_fault_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
+-	if (os_atomic_load(&g0345d_fault_seen, relaxed) ||
+-	    ESR_EC(esr) != ESR_EC_DABORT_EL0 || !g0345d_trace_is_exec_target() ||
++	if (ESR_EC(esr) != ESR_EC_DABORT_EL0 || !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+ 	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
+ 		return FALSE;
+ 	}
+-	if (!os_atomic_cmpxchg(&g0345d_fault_seen, 0U, 1U, relaxed)) {
+-		return FALSE;
+-	}
++	uint32_t previous;
++	do {
++		previous = os_atomic_load(&g0345d_fault_seen, relaxed);
++		if (previous == ~0U) { return FALSE; }
++	} while (!os_atomic_cmpxchg(&g0345d_fault_seen, previous, previous + 1U, relaxed));
+ 	g0345d_gic_value("FAULT ESR", esr, 7);
+ 	g0345d_gic_value("FAULT VA", far, 8);
+ 	g0345d_gic_value("VM RC", ~0ULL, 10);
+ 	g0345d_user_fault_stage(0x107U, 0);
++	g0345d_gic_value("DATA PC", get_saved_state_pc(state), 2);
++	g0345d_gic_value("DATA SP", get_saved_state_sp(state), 3);
++	g0345d_gic_value("DATA N", (uint64_t)previous + 1U, 6);
+ 	return TRUE;
+ }
+ 
+ /* V72: bounded follow-up, with independent one-shot SVC capture. */
+ static uint32_t g0345d_post_return_seen;

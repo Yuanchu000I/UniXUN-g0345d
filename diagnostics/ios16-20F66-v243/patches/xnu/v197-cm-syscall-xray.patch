@@ -1,0 +1,279 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V196 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V197 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+@@ -1980,6 +1980,83 @@
+     char cm_msg[204];
+ };
+ struct g193_cm_state g193_cm;
++struct g197_cm_xray {
++    volatile uint32_t busy;
++    volatile uint32_t cm_pid;
++    volatile uint64_t cm_exec_n;
++    volatile uint64_t cm_exit_n;
++    volatile uint64_t cm_last_rv;
++    volatile uint64_t cm_err_total;
++    volatile uint32_t cm_err_uniq;
++    volatile uint32_t bb_err_uniq;
++    volatile uint64_t cm_errs[8];
++    volatile uint64_t bb_errs[2];
++    char cm_open_non2[34];
++    char cm_open_enoent[34];
++};
++struct g197_cm_xray g197_cm;
++
++void g197_note_syscall_err(proc_t p, unsigned short code, int err, uint64_t arg0, uint64_t arg1);
++void g197_note_cm_open(proc_t p, const char *path, int err);
++
++void
++g197_note_syscall_err(proc_t p, unsigned short code, int err, uint64_t arg0, uint64_t arg1)
++{
++    if (p == NULL || err == 0 || err == ENOENT || err == EAGAIN || err == EINTR) return;
++    int is_cm = (strncmp(p->p_comm, "containerm", 10) == 0);
++    int is_bb = (!is_cm && strncmp(p->p_comm, "backboardd", 10) == 0);
++    if (!is_cm && !is_bb) return;
++    uint32_t extra = (uint32_t)(arg1 & 0xffffffffULL);
++    if (code == 381U) extra = (uint32_t)(arg0 & 0xffffffffULL); /* mac_syscall or similar */
++    uint64_t entry = ((uint64_t)code << 48) | ((uint64_t)(uint16_t)err << 32) | (uint64_t)extra;
++    uint64_t key = entry >> 32;
++    if (is_cm) {
++        __atomic_add_fetch(&g197_cm.cm_err_total, 1ULL, __ATOMIC_RELAXED);
++        if (__atomic_exchange_n(&g197_cm.busy, 1U, __ATOMIC_ACQUIRE)) return;
++        uint32_t n = g197_cm.cm_err_uniq;
++        int seen = 0;
++        for (uint32_t i = 0; i < n && i < 8U; i++) {
++            if ((g197_cm.cm_errs[i] >> 32) == key) { seen = 1; break; }
++        }
++        if (!seen && n < 8U) {
++            g197_cm.cm_errs[n] = entry;
++            __atomic_store_n(&g197_cm.cm_err_uniq, n + 1U, __ATOMIC_RELEASE);
++        }
++        __atomic_store_n(&g197_cm.busy, 0U, __ATOMIC_RELEASE);
++    } else if (is_bb) {
++        if (__atomic_exchange_n(&g197_cm.busy, 1U, __ATOMIC_ACQUIRE)) return;
++        uint32_t n = g197_cm.bb_err_uniq;
++        int seen = 0;
++        for (uint32_t i = 0; i < n && i < 2U; i++) {
++            if ((g197_cm.bb_errs[i] >> 32) == key) { seen = 1; break; }
++        }
++        if (!seen && n < 2U) {
++            g197_cm.bb_errs[n] = entry;
++            __atomic_store_n(&g197_cm.bb_err_uniq, n + 1U, __ATOMIC_RELEASE);
++        }
++        __atomic_store_n(&g197_cm.busy, 0U, __ATOMIC_RELEASE);
++    }
++}
++
++void
++g197_note_cm_open(proc_t p, const char *path, int err)
++{
++    if (p == NULL || path == NULL || proc_getpid(p) <= 1) return;
++    if (strncmp(p->p_comm, "containerm", 10) != 0) return;
++    size_t len = strnlen(path, 127);
++    const char *tail = len > 24 ? path + len - 24 : path;
++    char line[34];
++    bzero(line, sizeof(line));
++    snprintf(line, sizeof(line), "CMO %d %s", err, tail);
++    if (err == ENOENT) {
++        memcpy(g197_cm.cm_open_enoent, line, 33);
++        g197_cm.cm_open_enoent[33] = 0;
++    } else {
++        memcpy(g197_cm.cm_open_non2, line, 33);
++        g197_cm.cm_open_non2[33] = 0;
++    }
++}
++
+ 
+ void g190_note_bb_stderr(proc_t p, user_addr_t cbuf, user_size_t nbyte);
+ void
+@@ -2035,6 +2112,8 @@
+     if (strncmp(p->p_comm, "containerm", 10) == 0) {
+         uint32_t idx = __atomic_fetch_add(&g193_cm.cm_exec_idx, 1U, __ATOMIC_RELAXED) & 3U;
+         __atomic_store_n(&g193_cm.cm_pids[idx], (uint32_t)proc_getpid(p), __ATOMIC_RELEASE);
++        __atomic_store_n(&g197_cm.cm_pid, (uint32_t)proc_getpid(p), __ATOMIC_RELEASE);
++        __atomic_add_fetch(&g197_cm.cm_exec_n, 1ULL, __ATOMIC_RELAXED);
+     }
+ }
+ 
+@@ -2211,6 +2290,10 @@
+     rsn = (ns << 32) | (code & 0xffffffffULL);
+     __atomic_add_fetch(&g186_child.exit_n, 1ULL, __ATOMIC_RELAXED);
+     __atomic_store_n(&g186_child.last_reason, rsn, __ATOMIC_RELEASE);
++    if (strncmp(p->p_comm, "containerm", 10) == 0) {
++        __atomic_add_fetch(&g197_cm.cm_exit_n, 1ULL, __ATOMIC_RELAXED);
++        __atomic_store_n(&g197_cm.cm_last_rv, (uint64_t)(uint32_t)rv, __ATOMIC_RELAXED);
++    }
+     if (strncmp(p->p_comm, "backboardd", 10) == 0) {
+         __atomic_add_fetch(&g188_bb.bb_exit_n, 1ULL, __ATOMIC_RELAXED);
+         __atomic_store_n(&g188_bb.bb_last_rv, (uint64_t)(uint32_t)rv, __ATOMIC_RELAXED);
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -304,6 +304,11 @@
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+ #if defined(__arm64__) && defined(MSM8996)
+ 	if (pid == 1 && is_saved_state64(state)) g167_cache_syscall(code,(const uint64_t *)uthread->uu_arg,error,(unsigned)uthread->uu_rval[0]);
++	if (error != 0 && pid > 1 && is_saved_state64(state)) {
++		extern void g197_note_syscall_err(proc_t p, unsigned short code, int err, uint64_t arg0, uint64_t arg1);
++		const uint64_t *a64 = (const uint64_t *)uthread->uu_arg;
++		g197_note_syscall_err(proc, code, error, a64[0], a64[1]);
++	}
+ #endif
+ 
+ #if CONFIG_MACF
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -5074,6 +5074,7 @@
+ 
+ extern void g187_note_sb_open(proc_t p, const char *path, int err);
+ extern void g188_note_bb_open(proc_t p, const char *path, int err);
++extern void g197_note_cm_open(proc_t p, const char *path, int err);
+ 
+ static void
+ g184_note_open_fail(proc_t p, user_addr_t upath, int flags, int err)
+@@ -5095,6 +5096,7 @@
+ 	if (pid != 1) {
+ 		g187_note_sb_open(p, tmp, err);
+ 		g188_note_bb_open(p, tmp, err);
++		g197_note_cm_open(p, tmp, err);
+ 		return;
+ 	}
+ 	uint32_t n = __atomic_add_fetch(&g184_open_fail_cnt, 1U, __ATOMIC_RELAXED);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -150,6 +150,21 @@
+     char cm_msg[204];
+ };
+ extern struct g193_cm_state g193_cm;
++struct g197_cm_xray {
++    volatile uint32_t busy;
++    volatile uint32_t cm_pid;
++    volatile uint64_t cm_exec_n;
++    volatile uint64_t cm_exit_n;
++    volatile uint64_t cm_last_rv;
++    volatile uint64_t cm_err_total;
++    volatile uint32_t cm_err_uniq;
++    volatile uint32_t bb_err_uniq;
++    volatile uint64_t cm_errs[8];
++    volatile uint64_t bb_errs[2];
++    char cm_open_non2[34];
++    char cm_open_enoent[34];
++};
++extern struct g197_cm_xray g197_cm;
+ 
+ static void
+ g188_render_slice(const char *prefix, const char *src, unsigned offset, unsigned cell)
+@@ -288,19 +303,29 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V196 WRITE", 196, 0);
+-    g104_progress_cell("IOSURF/HID",
+-        (__atomic_load_n(&g188_iosurface_reg, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.iohid_reg, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+-    g104_progress_cell("FB REG/OPN",
+-        (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 2);
+-    g104_progress_cell("FB CALL/SW",
+-        (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 3);
+-    g104_progress_cell("FB SELS LO", __atomic_load_n(&g189_fb.fb_sels_lo, __ATOMIC_ACQUIRE), 4);
+-    g104_progress_cell("FB SELS HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 5);
+-    g104_progress_cell("FB LAST", __atomic_load_n(&g189_fb.fb_last, __ATOMIC_ACQUIRE), 6);
++    g104_progress_cell("V197 CMERR", 197, 0);
++    {
++        uint64_t c_ex = __atomic_load_n(&g197_cm.cm_exec_n, __ATOMIC_ACQUIRE);
++        uint64_t c_xt = __atomic_load_n(&g197_cm.cm_exit_n, __ATOMIC_ACQUIRE);
++        uint64_t c_pd = __atomic_load_n(&g197_cm.cm_pid, __ATOMIC_RELAXED);
++        uint64_t c_rv = __atomic_load_n(&g197_cm.cm_last_rv, __ATOMIC_RELAXED);
++        g104_progress_cell("CM ST",
++            ((c_ex & 0xffffULL) << 48) | ((c_xt & 0xffffULL) << 32) |
++            ((c_pd & 0xffffULL) << 16) | (c_rv & 0xffffULL), 1);
++    }
++    g104_progress_cell("CM SYSN",
++        (__atomic_load_n(&g197_cm.cm_err_total, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g197_cm.cm_err_uniq, __ATOMIC_ACQUIRE) & 0xffffffffULL), 2);
++    g104_progress_cell("CE0", __atomic_load_n(&g197_cm.cm_errs[0], __ATOMIC_ACQUIRE), 3);
++    g104_progress_cell("CE1", __atomic_load_n(&g197_cm.cm_errs[1], __ATOMIC_ACQUIRE), 4);
++    g104_progress_cell("CE2", __atomic_load_n(&g197_cm.cm_errs[2], __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("CE3", __atomic_load_n(&g197_cm.cm_errs[3], __ATOMIC_ACQUIRE), 6);
++    g104_progress_cell("CE4", __atomic_load_n(&g197_cm.cm_errs[4], __ATOMIC_ACQUIRE), 7);
++    g104_progress_cell("CE5", __atomic_load_n(&g197_cm.cm_errs[5], __ATOMIC_ACQUIRE), 8);
++    g104_progress_cell("CE6", __atomic_load_n(&g197_cm.cm_errs[6], __ATOMIC_ACQUIRE), 9);
++    g104_progress_cell("CE7", __atomic_load_n(&g197_cm.cm_errs[7], __ATOMIC_ACQUIRE), 10);
++    g186_text_cell(g197_cm.cm_open_non2[0] ? g197_cm.cm_open_non2 : "(no cm non2)", 11);
++    g186_text_cell(g197_cm.cm_open_enoent[0] ? g197_cm.cm_open_enoent : "(no cm enoent)", 12);
+     {
+         uint64_t b_ex = __atomic_load_n(&g188_bb.bb_exec_n, __ATOMIC_ACQUIRE);
+         uint64_t b_xt = __atomic_load_n(&g188_bb.bb_exit_n, __ATOMIC_ACQUIRE);
+@@ -308,44 +333,19 @@
+         uint64_t b_rv = __atomic_load_n(&g188_bb.bb_last_rv, __ATOMIC_RELAXED);
+         g104_progress_cell("BB ST",
+             ((b_ex & 0xffffULL) << 48) | ((b_xt & 0xffffULL) << 32) |
+-            ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 7);
++            ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 13);
+     }
+-    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 8);
++    g104_progress_cell("BE0", __atomic_load_n(&g197_cm.bb_errs[0], __ATOMIC_ACQUIRE), 14);
++    g104_progress_cell("BE1", __atomic_load_n(&g197_cm.bb_errs[1], __ATOMIC_ACQUIRE), 15);
+     {
+         extern volatile uint64_t g185_vfs_ops;
+-        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 9);
+-    }
+-    g188_render_slice("E1:", g188_bb.exec_list, 0, 10);
+-    g188_render_slice("E2:", g188_bb.exec_list, 30, 11);
+-    g188_render_slice("B1:", g187_st.bad_list, 0, 12);
+-    g188_render_slice("B2:", g187_st.bad_list, 30, 13);
+-    g104_progress_cell("CM ERR/XER", __atomic_load_n(&g193_cm.trap_x0, __ATOMIC_ACQUIRE), 14);
+-    g104_progress_cell("CM CNT/PC",
+-        (__atomic_load_n(&g193_cm.trap_cnt, __ATOMIC_ACQUIRE) << 48) |
+-        (__atomic_load_n(&g193_cm.trap_pc, __ATOMIC_ACQUIRE) & 0xffffffffffffULL), 15);
+-    /* Cells 16..17: 66 chars of CM stack message (sp+0x30) OR BB CF NSException */
+-    for (unsigned j = 0; j < 2U; j++) {
+-        char line[34];
+-        unsigned k = 0;
+-        const char *src = __atomic_load_n(&g193_cm.cm_msg[0], __ATOMIC_RELAXED) ? g193_cm.cm_msg : g191_nse.cf_msg;
+-        for (; k < 33U; k++) {
+-            char c = src[j * 33U + k];
+-            if (!c) break;
+-            line[k] = (c >= 32 && c <= 126) ? c : ' ';
+-        }
+-        if (k == 0 && j == 0) { line[0] = '('; line[1] = 'n'; line[2] = 'o'; line[3] = ' '; line[4] = 'e'; line[5] = 'r'; line[6] = 'r'; line[7] = ')'; k = 8; }
+-        line[k] = 0;
+-        if (!os_atomic_load(&g104_fault_claim, acquire)) {
+-            g0345d_batch_cell(line, 16U + j);
+-        }
+-    }
+-    {
+-        uint64_t tcnt = __atomic_load_n(&g187_st.trap_cnt, __ATOMIC_ACQUIRE);
+-        uint32_t tpid = __atomic_load_n(&g187_st.trap_pid, __ATOMIC_RELAXED);
+-        uint64_t tesr = __atomic_load_n(&g187_st.trap_esr, __ATOMIC_RELAXED);
+-        g104_progress_cell("TRAP CNT", (tcnt << 32) | ((uint64_t)(tpid & 0xffffU) << 16) | (tesr & 0xffffULL), 18);
++        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 16);
+     }
+-    g104_progress_cell("TRAP PC", __atomic_load_n(&g187_st.trap_pc, __ATOMIC_ACQUIRE), 19);
++    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 17);
++    g104_progress_cell("FB REG/OPN",
++        (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 18);
++    g188_render_slice("B1:", g187_st.bad_list, 0, 19);
+     g104_progress_cell("IRQ N", g103.irq_n, 26);
+     g104_progress_cell("IRQ IAR", g103.iar, 27);
+     g104_progress_cell("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V196 WRITE", 0);
++		g0345d_batch_cell("G0345D XNU V197 CMERR", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

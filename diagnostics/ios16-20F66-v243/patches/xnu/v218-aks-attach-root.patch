@@ -1,0 +1,72 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -289,6 +289,10 @@
+ class AppleKeyStoreUserClient : public IOUserClient {
+     OSDeclareDefaultStructors(AppleKeyStoreUserClient);
+ public:
++    virtual IOReturn clientClose(void) override {
++        terminate();
++        return kIOReturnSuccess;
++    }
+     virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+         IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) override {
+         (void)dispatch; (void)target; (void)reference;
+@@ -383,8 +387,9 @@
+ extern "C" void
+ g0345d_register_apple_keystore(IOService *provider)
+ {
+-    IOService *parent = IOService::getResourceService();
+-    if (!parent) parent = provider;
++    /* Attach directly to gRootNub (already under gIOServiceRoot in gIOServicePlane)
++     * so IOService::registerService() never aborts on an unattached gIOResources. */
++    IOService *parent = provider;
+     if (!parent) return;
+     AppleKeyStore *aks = new AppleKeyStore;
+     if (!aks) return;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1934,7 +1934,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V217 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V218 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -428,7 +428,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V217 SBUI", 217, 0);
++    g104_progress_cell("V218 AKS", 218, 0);
+     g104_progress_cell("FB REG/OPN",
+         (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
+         (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+@@ -463,8 +463,11 @@
+     }
+     g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 11);
+     {
+-        extern volatile uint64_t g185_vfs_ops;
+-        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 12);
++        uint64_t a_reg = __atomic_load_n(&g204_aks.aks_reg, __ATOMIC_ACQUIRE);
++        uint64_t a_opn = __atomic_load_n(&g204_aks.aks_opens, __ATOMIC_ACQUIRE);
++        uint64_t a_cal = __atomic_load_n(&g204_aks.aks_calls, __ATOMIC_ACQUIRE);
++        g104_progress_cell("AKS R/O/C",
++            ((a_reg & 0xffffULL) << 48) | ((a_opn & 0xffffULL) << 32) | (a_cal & 0xffffffffULL), 12);
+     }
+     {
+         uint64_t tpc = __atomic_load_n(&g214_sbt.trap_pc, __ATOMIC_ACQUIRE);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V217 SBUI", 0);
++		g0345d_batch_cell("G0345D XNU V218 AKS", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

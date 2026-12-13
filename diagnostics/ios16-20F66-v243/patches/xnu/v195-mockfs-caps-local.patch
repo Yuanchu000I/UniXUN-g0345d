@@ -1,0 +1,201 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1818,7 +1818,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V194 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V195 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/bsd/miscfs/mockfs/mockfs_vfsops.c
++++ b/bsd/miscfs/mockfs/mockfs_vfsops.c
+@@ -38,6 +38,7 @@
+ #include <sys/buf.h>
+ #include <sys/kauth.h>
+ #include <sys/errno.h>
++#include <sys/attr.h>
+ #include <sys/malloc.h>
+ #include <sys/mount_internal.h>
+ #include <sys/vnode_internal.h>
+@@ -140,6 +141,7 @@
+ 		if (rvalue) goto done;
+ 		if (n4k_v2_u32(raw_header + 8) == N4K_V3_VERSION) {
+ 			mp->mnt_flag &= ~MNT_RDONLY;
++			mp->mnt_flag |= MNT_LOCAL;
+ 		}
+ 		vfs_getnewfsid(mp);
+ 		mnt->mockfs_root = root_fsnode;
+@@ -277,9 +279,9 @@
+ 	VFSATTR_RETURN(attributes, f_blocks, blocks);
+ 	VFSATTR_RETURN(attributes, f_bused, blocks);
+ 	mockfs_mount_t vmnt = (mockfs_mount_t)mp->mnt_data;
+-	uint64_t vfree = ((mp->mnt_flag & MNT_RDONLY) == 0 && 32ULL * 1024 * 1024 > vmnt->mockfs_volatile_bytes)
+-	    ? (32ULL * 1024 * 1024 - vmnt->mockfs_volatile_bytes) / 4096 : 0;
+-	uint64_t ffree = ((mp->mnt_flag & MNT_RDONLY) == 0 && nodes < 1024) ? (1024 - nodes) : 0;
++	uint64_t vfree = ((mp->mnt_flag & MNT_RDONLY) == 0 && 64ULL * 1024 * 1024 > vmnt->mockfs_volatile_bytes)
++	    ? (64ULL * 1024 * 1024 - vmnt->mockfs_volatile_bytes) / 4096 : 0;
++	uint64_t ffree = ((mp->mnt_flag & MNT_RDONLY) == 0 && nodes < 4096) ? (4096 - nodes) : 0;
+ 	VFSATTR_RETURN(attributes, f_bfree, vfree);
+ 	VFSATTR_RETURN(attributes, f_bavail, vfree);
+ 	VFSATTR_RETURN(attributes, f_files, nodes);
+@@ -288,6 +290,60 @@
+ 	VFSATTR_RETURN(attributes, f_maxobjcount, nodes + ffree);
+ 	VFSATTR_RETURN(attributes, f_fssubtype, 0);
+ 	VFSATTR_RETURN(attributes, f_fsid, mp->mnt_vfsstat.f_fsid);
++	if (VFSATTR_IS_ACTIVE(attributes, f_capabilities)) {
++		attributes->f_capabilities.capabilities[VOL_CAPABILITIES_FORMAT] =
++		    VOL_CAP_FMT_PERSISTENTOBJECTIDS |
++		    VOL_CAP_FMT_SYMBOLICLINKS |
++		    VOL_CAP_FMT_CASE_SENSITIVE |
++		    VOL_CAP_FMT_CASE_PRESERVING |
++		    VOL_CAP_FMT_FAST_STATFS;
++		attributes->f_capabilities.capabilities[VOL_CAPABILITIES_INTERFACES] =
++		    VOL_CAP_INT_ATTRLIST |
++		    VOL_CAP_INT_ADVLOCK |
++		    VOL_CAP_INT_FLOCK;
++		attributes->f_capabilities.capabilities[VOL_CAPABILITIES_RESERVED1] = 0;
++		attributes->f_capabilities.capabilities[VOL_CAPABILITIES_RESERVED2] = 0;
++		attributes->f_capabilities.valid[VOL_CAPABILITIES_FORMAT] =
++		    VOL_CAP_FMT_PERSISTENTOBJECTIDS |
++		    VOL_CAP_FMT_SYMBOLICLINKS |
++		    VOL_CAP_FMT_HARDLINKS |
++		    VOL_CAP_FMT_CASE_SENSITIVE |
++		    VOL_CAP_FMT_CASE_PRESERVING |
++		    VOL_CAP_FMT_FAST_STATFS |
++		    VOL_CAP_FMT_2TB_FILESIZE;
++		attributes->f_capabilities.valid[VOL_CAPABILITIES_INTERFACES] =
++		    VOL_CAP_INT_ATTRLIST |
++		    VOL_CAP_INT_ADVLOCK |
++		    VOL_CAP_INT_FLOCK |
++		    VOL_CAP_INT_EXCHANGEDATA |
++		    VOL_CAP_INT_COPYFILE |
++		    VOL_CAP_INT_EXTENDED_SECURITY |
++		    VOL_CAP_INT_EXTENDED_ATTR;
++		attributes->f_capabilities.valid[VOL_CAPABILITIES_RESERVED1] = 0;
++		attributes->f_capabilities.valid[VOL_CAPABILITIES_RESERVED2] = 0;
++		VFSATTR_SET_SUPPORTED(attributes, f_capabilities);
++	}
++	if (VFSATTR_IS_ACTIVE(attributes, f_attributes)) {
++		bzero(&attributes->f_attributes, sizeof(attributes->f_attributes));
++		attributes->f_attributes.validattr.commonattr =
++		    ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_FSID |
++		    ATTR_CMN_OBJTYPE | ATTR_CMN_OBJID | ATTR_CMN_PAROBJID |
++		    ATTR_CMN_MODTIME | ATTR_CMN_CHGTIME | ATTR_CMN_ACCTIME |
++		    ATTR_CMN_OWNERID | ATTR_CMN_GRPID | ATTR_CMN_ACCESSMASK |
++		    ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
++		attributes->f_attributes.validattr.volattr =
++		    ATTR_VOL_FSTYPE | ATTR_VOL_SIZE | ATTR_VOL_SPACEFREE |
++		    ATTR_VOL_SPACEAVAIL | ATTR_VOL_IOBLOCKSIZE |
++		    ATTR_VOL_OBJCOUNT | ATTR_VOL_MAXOBJCOUNT |
++		    ATTR_VOL_MOUNTPOINT | ATTR_VOL_MOUNTFLAGS |
++		    ATTR_VOL_CAPABILITIES | ATTR_VOL_ATTRIBUTES;
++		attributes->f_attributes.validattr.fileattr =
++		    ATTR_FILE_TOTALSIZE | ATTR_FILE_ALLOCSIZE |
++		    ATTR_FILE_IOBLOCKSIZE | ATTR_FILE_DATALENGTH |
++		    ATTR_FILE_DATAALLOCSIZE;
++		attributes->f_attributes.nativeattr = attributes->f_attributes.validattr;
++		VFSATTR_SET_SUPPORTED(attributes, f_attributes);
++	}
+ 	return 0;
+ }
+ 
+--- a/bsd/miscfs/mockfs/mockfs_vnops.c
++++ b/bsd/miscfs/mockfs/mockfs_vnops.c
+@@ -220,6 +220,16 @@
+ 	VATTR_RETURN(vap, va_total_alloc, fsnode->volatile_node ? fsnode->volatile_capacity : (fsnode->indexed ? fsnode->allocated_size : fsnode->size));
+ 	VATTR_RETURN(vap, va_data_size, fsnode->size);
+ 	VATTR_RETURN(vap, va_data_alloc, fsnode->volatile_node ? fsnode->volatile_capacity : (fsnode->indexed ? fsnode->allocated_size : fsnode->size));
++	VATTR_RETURN(vap, va_iosize, 4096);
++	VATTR_RETURN(vap, va_flags, 0);
++	VATTR_RETURN(vap, va_parentid, (fsnode->parent && fsnode->parent->indexed) ? fsnode->parent->fileid : 2);
++	{
++		struct timespec ts = { .tv_sec = 1700000000, .tv_nsec = 0 };
++		VATTR_RETURN(vap, va_create_time, ts);
++		VATTR_RETURN(vap, va_modify_time, ts);
++		VATTR_RETURN(vap, va_change_time, ts);
++		VATTR_RETURN(vap, va_access_time, ts);
++	}
+ 
+ 	return 0;
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1443,6 +1443,28 @@
+ 							}
+ 						}
+ 					}
++					__atomic_store_n(&g193_cm.trap_x0, get_saved_state_reg(state, 22), __ATOMIC_RELAXED);
++					{
++						uint64_t usp = get_saved_state_sp(state);
++						uint64_t stpair[2] = {0, 0};
++						if (usp != 0 && (usp & 7ULL) == 0 && usp < 0x800000000000ULL) {
++							if (copyin((user_addr_t)usp, stpair, sizeof(stpair)) == 0) {
++								__atomic_store_n(&g193_cm.trap_x0,
++								    ((stpair[0] & 0xffffffffULL) << 32) | (stpair[1] & 0xffffffffULL),
++								    __ATOMIC_RELAXED);
++							}
++							if (g193_cm.cm_msg[0] == 0) {
++								size_t sdone = 0;
++								char stmp[128];
++								bzero(stmp, sizeof(stmp));
++								if (copyinstr((user_addr_t)(usp + 48ULL), stmp, sizeof(stmp) - 1, &sdone) == 0 && stmp[0]) {
++									memcpy(g193_cm.cm_msg, stmp, sizeof(stmp) - 1);
++									g193_cm.cm_msg[sizeof(stmp) - 1] = 0;
++									__atomic_store_n(&g193_cm.msg_src, 9U, __ATOMIC_RELAXED);
++								}
++							}
++						}
++					}
+ 					__atomic_store_n(&g193_cm.trap_sr_slide, sr, __ATOMIC_RELEASE);
+ 				}
+ 			}
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -288,7 +288,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V194 SQLITE", 194, 0);
++    g104_progress_cell("V195 CAPS", 195, 0);
+     g104_progress_cell("IOSURF/HID",
+         (__atomic_load_n(&g188_iosurface_reg, __ATOMIC_ACQUIRE) << 32) |
+         (__atomic_load_n(&g189_fb.iohid_reg, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+@@ -319,17 +319,21 @@
+     g188_render_slice("E2:", g188_bb.exec_list, 30, 11);
+     g188_render_slice("B1:", g187_st.bad_list, 0, 12);
+     g188_render_slice("B2:", g187_st.bad_list, 30, 13);
+-    g104_progress_cell("CM TRAPCNT", __atomic_load_n(&g193_cm.trap_cnt, __ATOMIC_ACQUIRE), 14);
+-    g104_progress_cell("CM PC", __atomic_load_n(&g193_cm.trap_pc, __ATOMIC_ACQUIRE), 15);
++    g104_progress_cell("CM ERR/XER", __atomic_load_n(&g193_cm.trap_x0, __ATOMIC_ACQUIRE), 14);
++    g104_progress_cell("CM CNT/PC",
++        (__atomic_load_n(&g193_cm.trap_cnt, __ATOMIC_ACQUIRE) << 48) |
++        (__atomic_load_n(&g193_cm.trap_pc, __ATOMIC_ACQUIRE) & 0xffffffffffffULL), 15);
++    /* Cells 16..17: 66 chars of CM stack message (sp+0x30) OR BB CF NSException */
+     for (unsigned j = 0; j < 2U; j++) {
+         char line[34];
+         unsigned k = 0;
++        const char *src = __atomic_load_n(&g193_cm.cm_msg[0], __ATOMIC_RELAXED) ? g193_cm.cm_msg : g191_nse.cf_msg;
+         for (; k < 33U; k++) {
+-            char c = __atomic_load_n(&g191_nse.cf_msg[j * 33U + k], __ATOMIC_RELAXED);
++            char c = src[j * 33U + k];
+             if (!c) break;
+             line[k] = (c >= 32 && c <= 126) ? c : ' ';
+         }
+-        if (k == 0 && j == 0) { line[0] = '('; line[1] = 'n'; line[2] = 'o'; line[3] = ' '; line[4] = 'b'; line[5] = 'b'; line[6] = ' '; line[7] = 'e'; line[8] = 'x'; line[9] = 'c'; line[10] = ')'; k = 11; }
++        if (k == 0 && j == 0) { line[0] = '('; line[1] = 'n'; line[2] = 'o'; line[3] = ' '; line[4] = 'e'; line[5] = 'r'; line[6] = 'r'; line[7] = ')'; k = 8; }
+         line[k] = 0;
+         if (!os_atomic_load(&g104_fault_claim, acquire)) {
+             g0345d_batch_cell(line, 16U + j);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V194 SQLITE", 0);
++		g0345d_batch_cell("G0345D XNU V195 CAPS", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

@@ -1,0 +1,286 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -364,108 +364,74 @@
+ 
+ 	b		common_start
+ 
+-/*
+- * create_l1_table_entry
+- *
+- * Given a virtual address, creates a table entry in an L1 translation table
+- * to point to an L2 translation table.
+- *   arg0 - Virtual address
+- *   arg1 - L1 table address
+- *   arg2 - L2 table address
+- *   arg3 - Scratch register
+- *   arg4 - Scratch register
+- *   arg5 - Scratch register
++/* Stage46 isolated 4 KiB / 39-bit candidate. Byte counts, not rounded blocks.
++ * arg0/1: VA/PA cursors; arg2: bytes remaining; arg3: root;
++ * arg4: last allocated pool page; arg5..9: scratch. Preserves x20..30.
++ * All table pages start zeroed. A chunk is visited once, so its L2 slot
++ * must be empty. Interior full chunks remain blocks; partial chunks use L3.
+  */
+-.macro create_l1_table_entry
+-	and		$3,	$0, #(ARM_TT_L1_INDEX_MASK)
+-	lsr		$3, $3, #(ARM_TT_L1_SHIFT)			// Get index in L1 table for L2 table
+-	lsl		$3, $3, #(TTE_SHIFT)				// Convert index into pointer offset
+-	add		$3, $1, $3							// Get L1 entry pointer
+-	mov		$4, #(ARM_TTE_BOOT_TABLE)			// Get L1 table entry template
+-	and		$5, $2, #(ARM_TTE_TABLE_MASK)		// Get address bits of L2 table
+-	orr		$5, $4, $5 							// Create table entry for L2 table
+-	str		$5, [$3]							// Write entry to L1 table
+-.endmacro
+-
+-/*
+- * create_l2_block_entries
+- *
+- * Given base virtual and physical addresses, creates consecutive block entries
+- * in an L2 translation table.
+- *   arg0 - Virtual address
+- *   arg1 - Physical address
+- *   arg2 - L2 table address
+- *   arg3 - Number of entries
+- *   arg4 - Scratch register
+- *   arg5 - Scratch register
+- *   arg6 - Scratch register
+- *   arg7 - Scratch register
+- */
+-.macro create_l2_block_entries
+-	and		$4,	$0, #(ARM_TT_L2_INDEX_MASK)
+-	lsr		$4, $4, #(ARM_TTE_BLOCK_L2_SHIFT)	// Get index in L2 table for block entry
+-	lsl		$4, $4, #(TTE_SHIFT)				// Convert index into pointer offset
+-	add		$4, $2, $4							// Get L2 entry pointer
+-	mov		$5, #(ARM_TTE_BOOT_BLOCK)			// Get L2 block entry template
+-	and		$6, $1, #(ARM_TTE_BLOCK_L2_MASK)	// Get address bits of block mapping
+-	orr		$6, $5, $6
+-	mov		$5, $3
+-	mov		$7, #(ARM_TT_L2_SIZE)
++#if ARM_PGSHIFT != 12 || ARM_TT_L1_SHIFT != 30
++#error Stage46 exact bootstrap requires the audited 4KiB/39-bit profile
++#endif
++.macro create_bootstrap_mapping
+ 1:
+-	str		$6, [$4], #(1 << TTE_SHIFT)			// Write entry to L2 table and advance
+-	add		$6, $6, $7							// Increment the output address
+-	subs	$5, $5, #1							// Decrement the number of entries
+-	b.ne	1b
+-.endmacro
+-
+-/*
+- *  arg0 - virtual start address
+- *  arg1 - physical start address
+- *  arg2 - number of entries to map
+- *  arg3 - L1 table address
+- *  arg4 - free space pointer
+- *  arg5 - scratch (entries mapped per loop)
+- *  arg6 - scratch
+- *  arg7 - scratch
+- *  arg8 - scratch
+- *  arg9 - scratch
+- */
+-.macro create_bootstrap_mapping
+-	/* calculate entries left in this page */
+-	and	$5, $0, #(ARM_TT_L2_INDEX_MASK)
+-	lsr	$5, $5, #(ARM_TT_L2_SHIFT)
+-	mov	$6, #(TTE_PGENTRIES)
+-	sub	$5, $6, $5
+-
+-	/* allocate an L2 table */
+-3:	add	$4, $4, PGBYTES
+-	/* Refuse before a new table can overwrite adjacent kernel globals. */
+-	add $6, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
+-	cmp $4, $6
++	ubfx $5, $0, #30, #9
++	add $5, $3, $5, lsl #TTE_SHIFT
++	ldr $6, [$5]
++	cbnz $6, 2f
++	add $4, $4, #PGBYTES
++	add $9, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	cmp $4, $9
+ 	b.hs Lbootstrap_tables_exhausted
+-
+-	/* create_l1_table_entry(virt_base, L1 table, L2 table, scratch1, scratch2, scratch3) */
+-	create_l1_table_entry	$0, $3, $4, $6, $7, $8
+-
+-	/* determine how many entries to map this loop - the smaller of entries
+-	 * remaining in page and total entries left */
+-	cmp	$2, $5
+-	csel	$5, $2, $5, lt
+-
+-	/* create_l2_block_entries(virt_base, phys_base, L2 table, num_ents, scratch1, scratch2, scratch3) */
+-	create_l2_block_entries	$0, $1, $4, $5, $6, $7, $8, $9
+-
+-	/* subtract entries just mapped and bail out if we're done */
+-	subs	$2, $2, $5
+-	beq	2f
+-
+-	/* entries left to map - advance base pointers */
+-	add 	$0, $0, $5, lsl #(ARM_TT_L2_SHIFT)
+-	add 	$1, $1, $5, lsl #(ARM_TT_L2_SHIFT)
+-
+-	mov	$5, #(TTE_PGENTRIES)  /* subsequent loops map (up to) a whole L2 page */
+-	b	3b
++	orr $6, $4, #(ARM_TTE_BOOT_TABLE)
++	str $6, [$5]
+ 2:
++	and $6, $6, #(ARM_TTE_TABLE_MASK)
++	ubfx $7, $0, #21, #9
++	add $5, $6, $7, lsl #TTE_SHIFT
++	ldr $6, [$5]
++	cbnz $6, EXT(g0345d_stage46_range_rejected)
++	tst $0, #(ARM_TT_L2_SIZE - 1)
++	b.ne 3f
++	mov $8, #(ARM_TT_L2_SIZE)
++	cmp $2, $8
++	b.lo 3f
++	mov $9, #(ARM_TTE_BOOT_BLOCK)
++	orr $9, $9, $1
++	str $9, [$5]
++	add $0, $0, $8
++	add $1, $1, $8
++	sub $2, $2, $8
++	cbnz $2, 1b
++	b 5f
++3:
++	add $4, $4, #PGBYTES
++	add $9, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	cmp $4, $9
++	b.hs Lbootstrap_tables_exhausted
++	mov $6, $4
++	and $8, $0, #(ARM_TT_L2_SIZE - 1)
++	mov $9, #(ARM_TT_L2_SIZE)
++	sub $8, $9, $8
++	cmp $2, $8
++	csel $8, $2, $8, lo
++	ubfx $7, $0, #12, #9
++	add $7, $6, $7, lsl #TTE_SHIFT
++	mov $9, #(ARM_PTE_BOOT_PAGE)
++	orr $9, $9, $1
++4:
++	str $9, [$7], #(1 << TTE_SHIFT)
++	add $9, $9, #PGBYTES
++	add $0, $0, #PGBYTES
++	add $1, $1, #PGBYTES
++	sub $2, $2, #PGBYTES
++	subs $8, $8, #PGBYTES
++	b.ne 4b
++	// Publish the parent only after the exact edge leaf entries exist.
++	orr $6, $6, #(ARM_TTE_BOOT_TABLE)
++	str $6, [$5]
++	cbnz $2, 1b
++5:
+ .endmacro
+ 
+ /*
+@@ -570,14 +536,9 @@
+ 	.globl EXT(g0345d_stage5_stacks_done)
+ LEXT(g0345d_stage5_stacks_done)
+ 
+-	/*
+-	 * Set up the bootstrap page tables with a single block entry for the V=P
+-	 * mapping, a single block entry for the trampolined kernel address (KVA),
+-	 * and all else invalid. This requires four pages:
+-	 *	Page 1 - V=P L1 table
+-	 *	Page 2 - V=P L2 table
+-	 *	Page 3 - KVA L1 table
+-	 *	Page 4 - KVA L2 table
++	/* Two L1 roots; dynamically allocated L2 tables and up to two edge
++	 * L3 tables per mapping. The existing 16-page pool is not enlarged.
++	 * Exact byte ranges prevent speculative mapping of an unowned prefix.
+ 	 */
+ 
+ 	// Invalidate all entries in the bootstrap page tables
+@@ -627,48 +588,56 @@
+ 	 * x23 - Kernel physical base
+ 	 * x24 - Physical memory size
+ 	 */
+-	sub		x18, x0, x23
+-	sub		x24, x24, x18
++	// Reject an invalid header displacement before subtracting ownership.
++	cmp x0, x23
++	b.lo EXT(g0345d_stage46_range_rejected)
++	sub x18, x0, x23
++	cmp x18, x24
++	b.hs EXT(g0345d_stage46_range_rejected)
++	sub x24, x24, x18
+ 	add		x22, x22, x18
+ 	add		x23, x23, x18
+ 
+-	/*
+-	 * x0  - V=P virtual cursor
+-	 * x4  - V=P physical cursor
+-	 * x14 - KVA virtual cursor
+-	 * x15 - KVA physical cursor
+-	 */
+-	mov		x4, x0
+-	mov		x14, x22
+-	mov		x15, x23
+-
+-	/*
+-	 * Allocate L1 tables
+-	 * x1 - V=P L1 page
+-	 * x3 - KVA L1 page
+-	 * x2 - free mem pointer from which we allocate a variable number of L2
+-	 * pages. The maximum number of bootstrap page table pages is limited to
+-	 * BOOTSTRAP_TABLE_SIZE. For a 2G 4k page device, assuming the worst-case
+-	 * slide, we need 1xL1 and up to 3xL2 pages (1GB mapped per L1 entry), so
+-	 * 8 total pages for V=P and KVA.
+-	 */
+-	mov		x1, x25
+-	add		x3, x1, PGBYTES
+-	mov		x2, x3
+-
+-	/*
+-	 * Setup the V=P bootstrap mapping
+-	 * x5 - total number of L2 entries to allocate
+-	 */
+-	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
+-	/* create_bootstrap_mapping(vbase, pbase, num_ents, L1 table, freeptr) */
+-	create_bootstrap_mapping x0,  x4,  x5, x1, x2, x6, x10, x11, x12, x13
+-
+-	/* Setup the KVA bootstrap mapping */
+-	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
++	// Exact 4 KiB ownership and matching 2 MiB offsets are required.
++	// Reject PA/L1-index wrap and noncanonical/overflowing high VA ranges.
++	orr x10, x23, x22
++	orr x10, x10, x24
++	tst x10, #(PGBYTES - 1)
++	b.ne EXT(g0345d_stage46_range_rejected)
++	cbz x24, EXT(g0345d_stage46_range_rejected)
++	eor x10, x23, x22
++	tst x10, #(ARM_TT_L2_SIZE - 1)
++	b.ne EXT(g0345d_stage46_range_rejected)
++	adds x10, x23, x24
++	b.cs EXT(g0345d_stage46_range_rejected)
++	mov x11, #1
++	lsl x11, x11, #39
++	cmp x10, x11
++	b.hi EXT(g0345d_stage46_range_rejected)
++	MOV64 x11, 0xffffff8000000000
++	cmp x22, x11
++	b.lo EXT(g0345d_stage46_range_rejected)
++	adds x10, x22, x24
++	b.cs EXT(g0345d_stage46_range_rejected)
++
++	mov x0, x23
++	mov x4, x23
++	mov x14, x22
++	mov x15, x23
++	mov x1, x25
++	add x3, x1, #PGBYTES
++	mov x2, x3
++	mov x5, x24
++	.globl EXT(g0345d_stage46_mapping_begin)
++LEXT(g0345d_stage46_mapping_begin)
++	create_bootstrap_mapping x0, x4, x5, x1, x2, x6, x10, x11, x12, x13
++	mov x5, x24
+ 	create_bootstrap_mapping x14, x15, x5, x3, x2, x9, x10, x11, x12, x13
+ 
+ 	b Lbootstrap_tables_ready
++	.globl EXT(g0345d_stage46_range_rejected)
++LEXT(g0345d_stage46_range_rejected)
++	b Lbootstrap_tables_exhausted
+ Lbootstrap_tables_exhausted:
+ 	// MMU is still off. Preserve offending cursor x2 and end x10.
+ 	// Draw once, then stop without corrupting memory or forging a map.

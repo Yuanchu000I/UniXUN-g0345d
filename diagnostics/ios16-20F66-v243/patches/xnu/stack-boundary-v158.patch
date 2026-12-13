@@ -1,0 +1,140 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1842,6 +1842,8 @@
+ void g0345d_batch_cell(const char *label, unsigned int cell);
+ unsigned int g0345d_batch_display_init(void);
+ static unsigned int g0345d_batch_ready;
++/* Only published after all diagnostic framebuffer pages are validated. */
++volatile uint64_t g0345d_cont_marker_base;
+ 
+ __attribute__((noinline)) void
+ g0345d_batch_cell(const char *label, unsigned int cell)
+@@ -1891,6 +1893,7 @@
+ g0345d_batch_display_init(void)
+ {
+ 	g0345d_batch_ready = 0;
++	g0345d_cont_marker_base = 0;
+ 	unsigned long saved_par;
+ 	__asm__ volatile("mrs %0, par_el1" : "=r"(saved_par));
+ 	unsigned long first = G0345D_CON_BASE & ~4095UL;
+@@ -1921,6 +1924,7 @@
+ 	}
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	g0345d_batch_ready = 1;
++	g0345d_cont_marker_base = G0345D_CON_BASE + 484UL * 3240UL + 192UL * 3UL;
+ 	return 1;
+ }
+ 
+@@ -1954,7 +1958,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V157 CONTINUATION", 0);
++		g0345d_batch_cell("G0345D XNU V158 STACK BOUNDARY", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -577,7 +577,18 @@
+ 		g0345d_root_wait_event(0x480U, (uint64_t)(uintptr_t)continuation);
+ 		g0345d_gic_value("CONT KSTACK", (uint64_t)current_thread()->machine.kstackptr, 28);
+ 		g0345d_gic_value("CONT IRQ", enable_interrupts ? 1 : 0, 27);
+-		g0345d_root_wait_event(0x481U, (uint64_t)(uintptr_t)continuation);
++
++        uint64_t old_sp, saved_par, stack_par;
++        uint64_t probe_va = (uint64_t)current_thread()->machine.kstackptr - 48U;
++        __asm__ volatile("mov %0, sp" : "=r"(old_sp));
++        __asm__ volatile("mrs %0, par_el1" : "=r"(saved_par));
++        __asm__ volatile("at s1e1w, %1\n\tisb\n\tmrs %0, par_el1"
++            : "=r"(stack_par) : "r"(probe_va) : "memory");
++        __asm__ volatile("msr par_el1, %0\n\tisb" :: "r"(saved_par) : "memory");
++        /* Blank suffix is reserved for eight sticky assembly tiles. */
++        g0345d_gic_value("OLD SP", old_sp, 31);
++        g0345d_gic_value("STACK PAR", stack_par, 32);
++        g0345d_root_wait_event(0x481U, (uint64_t)(uintptr_t)continuation);
+ 	}
+ #define call_continuation_kprintf(x...) \
+ 	/* kprintf("call_continuation_kprintf:" x) */
+--- a/osfmk/arm64/cswitch.s
++++ b/osfmk/arm64/cswitch.s
+@@ -314,15 +314,63 @@
+ Lg157_skip_\@:
+ .endmacro
+ 
++
++/* V158: eight sticky white tiles in validated cell30, left to right.
++ * No SP access or BL. x0..x7, x18..x30 and NZCV survive unchanged;
++ * only ABI scratch x8..x15 are used. In particular keep loaded x5 intact.
++ * Each tile is 24x24 BGR888, stride3240, x192+40*slot, y484.
++ * Cache maintenance follows the existing grid writer's policy.
++ */
++.macro g0345d_stack_tile slot
++    mrs x8, NZCV
++    adrp x9, EXT(g0345d_root_sleep_event)@page
++    ldr x9, [x9, EXT(g0345d_root_sleep_event)@pageoff]
++    cbz x9, Lg158_done_\@
++    adrp x9, EXT(g0345d_root_switch_next)@page
++    ldr x9, [x9, EXT(g0345d_root_switch_next)@pageoff]
++    mrs x10, TPIDR_EL1
++    cmp x9, x10
++    b.ne Lg158_done_\@
++    adrp x9, EXT(g0345d_cont_marker_base)@page
++    ldr x9, [x9, EXT(g0345d_cont_marker_base)@pageoff]
++    cbz x9, Lg158_done_\@
++    add x9, x9, #(120 * \slot)
++    mov x10, #24
++    mov w11, #255
++Lg158_row_\@:
++    mov x12, #72
++    and x14, x9, #0xffffffffffffffc0
++Lg158_pixel_\@:
++    strb w11, [x9], #1
++    subs x12, x12, #1
++    b.ne Lg158_pixel_\@
++Lg158_flush_\@:
++    dc civac, x14
++    add x14, x14, #64
++    cmp x14, x9
++    b.lo Lg158_flush_\@
++    add x9, x9, #3168
++    subs x10, x10, #1
++    b.ne Lg158_row_\@
++    dsb sy
++Lg158_done_\@:
++    msr NZCV, x8
++.endmacro
++
+ LEXT(Call_continuation)
++	g0345d_stack_tile 0
+ 	g0345d_cont_event 0x490, x0
++	g0345d_stack_tile 1
+ 	mrs		x4, TPIDR_EL1						// Get the current thread pointer
+ 
+ 	/* ARM64_TODO arm loads the kstack top instead of arg4. What should we use? */
+ 	ldr		x5, [x4, TH_KSTACKPTR]				// Get the top of the kernel stack
++	g0345d_stack_tile 2
+ 	mov		sp, x5								// Set stack pointer
+ 	mov		fp, #0								// Clear the frame pointer
++	g0345d_stack_tile 3
+ 	g0345d_cont_event 0x491, x0
++	g0345d_stack_tile 4
+ 
+ 	set_process_dependent_keys_and_sync_context	x4, x5, x6, x7, w20
+ 
+@@ -332,12 +380,15 @@
+ 
+ 	cbz x3, 1f
+ 	g0345d_cont_event 0x492, x20
++	g0345d_stack_tile 5
+ 	mov x0, #1
+ 	bl EXT(ml_set_interrupts_enabled)
++	g0345d_stack_tile 6
+ 	g0345d_cont_event 0x493, x20
+ 1:
+ 
+ 	g0345d_cont_event 0x494, x20
++	g0345d_stack_tile 7
+ 	mov		x0, x21								// Set the first parameter
+ 	mov		x1, x22								// Set the wait result arg
+ #ifdef HAS_APPLE_PAC

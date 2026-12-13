@@ -1,0 +1,71 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -186,7 +186,7 @@
+     __atomic_store_n(&g224_blit.surf_wh, ((uint64_t)w << 32) | (uint64_t)h, __ATOMIC_RELEASE);
+     __atomic_store_n(&g224_blit.surf_bpr_fmt, ((uint64_t)bpr << 32) | (uint64_t)fmt, __ATOMIC_RELEASE);
+ 
+-    OSObject *md_obj = *(OSObject * const *)(sraw + 40);
++    OSObject *md_obj = *(OSObject * const *)(sraw + 56);
+     IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, md_obj);
+     uint32_t bpp = (w > 0U && bpr >= w) ? (bpr / w) : 0U;
+     if (bpp > 4U) bpp = 4U;
+@@ -395,7 +395,7 @@
+         uint32_t h   = *(const uint32_t *)(sraw + 148);
+         uint32_t bpr = *(const uint32_t *)(sraw + 152);
+         uint32_t fmt = *(const uint32_t *)(sraw + 164);
+-        OSObject *md_obj = *(OSObject * const *)(sraw + 40);
++        OSObject *md_obj = *(OSObject * const *)(sraw + 56);
+         IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, md_obj);
+ 
+         uint32_t snz = 0;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1934,7 +1934,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V241 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V242 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -485,7 +485,7 @@
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+     if (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) > 0ULL) {
+-        g104_progress_cell("V241 LIVE", 241, 0);
++        g104_progress_cell("V242 LIVE", 242, 0);
+         g104_progress_cell("SW/BLIT",
+             (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) << 32) |
+             (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+@@ -508,7 +508,7 @@
+         if (sr && lr1 >= 0x180000000ULL + sr) lr1 -= sr;
+         if (sr && lr2 >= 0x180000000ULL + sr) lr2 -= sr;
+         if (sr && lr3 >= 0x180000000ULL + sr) lr3 -= sr;
+-        g104_progress_cell("V241 SEGV", 241, 0);
++        g104_progress_cell("V242 SEGV", 242, 0);
+         g104_progress_cell("SB T/A/S/N",
+             ((tr & 0xffffULL) << 48) | ((ab & 0xffffULL) << 32) |
+             ((sv & 0xffffULL) << 16) | ((uint64_t)(uint32_t)nprocs & 0xffffULL), 1);
+@@ -552,7 +552,7 @@
+     uint64_t dlt_bb = cur_bb - g240_prev_bb;
+     g240_prev_sb = cur_sb;
+     g240_prev_bb = cur_bb;
+-    g104_progress_cell("V241 BLIT", 241, 0);
++    g104_progress_cell("V242 BLIT", 242, 0);
+     g104_progress_cell("FB CALL/SW",
+         (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
+         (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V241 LIVE", 0);
++		g0345d_batch_cell("G0345D XNU V242 LIVE", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

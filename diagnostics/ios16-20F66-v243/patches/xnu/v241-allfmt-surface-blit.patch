@@ -1,0 +1,226 @@
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -102,7 +102,7 @@
+ 	uint64_t freq = g181_wdt_freq ? g181_wdt_freq : 19200000ULL;
+ 	uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
+ 	/* Strict 180-second total cap so hardware 30s WDT guarantees fast auto-recovery. */
+-	if ((now - g181_wdt_start_cnt) >= freq * 420ULL) {
++	if ((now - g181_wdt_start_cnt) >= freq * 480ULL) {
+ 		return;
+ 	}
+ 	/* Pet at most once every 2 seconds (well inside 28s bark / 30s bite). */
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -188,7 +188,9 @@
+ 
+     OSObject *md_obj = *(OSObject * const *)(sraw + 40);
+     IOMemoryDescriptor *md = OSDynamicCast(IOMemoryDescriptor, md_obj);
+-    if (!md || w == 0 || h == 0 || w > 4096U || h > 4096U || bpr < w * 4U || bpr > sizeof(g224_rowbuf)) {
++    uint32_t bpp = (w > 0U && bpr >= w) ? (bpr / w) : 0U;
++    if (bpp > 4U) bpp = 4U;
++    if (!md || w == 0 || h == 0 || w > 4096U || h > 4096U || bpp == 0U || bpr > sizeof(g224_rowbuf)) {
+         __atomic_store_n(&g224_blit.stage, md ? 0xE8ULL : 0xE7ULL, __ATOMIC_RELEASE);
+         surf->release();
+         __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
+@@ -220,15 +222,32 @@
+             }
+         }
+     }
++    uint32_t row_read = (w * bpp <= bpr) ? (w * bpp) : bpr;
+     for (uint32_t y = 0; y < copy_h; y++) {
+-        IOByteCount got = md->readBytes((IOByteCount)y * (IOByteCount)bpr, g224_rowbuf, copy_w * 4U);
+-        if (got < copy_w * 4U) break;
++        IOByteCount got = md->readBytes((IOByteCount)y * (IOByteCount)bpr, g224_rowbuf, row_read);
++        if (got < row_read) break;
+         volatile uint8_t *dst = fb + (size_t)(y + y_off) * 3240UL;
+         const uint8_t *src = g224_rowbuf;
+         for (uint32_t x = 0; x < copy_w; x++) {
+-            uint8_t b0 = src[x * 4U + 0U];
+-            uint8_t b1 = src[x * 4U + 1U];
+-            uint8_t b2 = src[x * 4U + 2U];
++            uint32_t sx = (w > 1080U) ? ((x * w) / 1080U) : x;
++            uint8_t b0 = 0, b1 = 0, b2 = 0;
++            if (bpp >= 4U) {
++                b0 = src[sx * 4U + 0U];
++                b1 = src[sx * 4U + 1U];
++                b2 = src[sx * 4U + 2U];
++                uint8_t b3 = src[sx * 4U + 3U];
++                if ((b0 | b1 | b2) == 0 && b3 != 0) {
++                    b0 = b1 = b2 = b3;
++                }
++            } else if (bpp == 2U) {
++                uint16_t p = (uint16_t)src[sx * 2U] | ((uint16_t)src[sx * 2U + 1U] << 8);
++                b0 = (uint8_t)((p & 0x1fU) << 3);
++                b1 = (uint8_t)(((p >> 5) & 0x3fU) << 2);
++                b2 = (uint8_t)(((p >> 11) & 0x1fU) << 3);
++            } else {
++                uint8_t g = src[sx];
++                b0 = b1 = b2 = g;
++            }
+             if ((b0 | b1 | b2) != 0) nz_px++;
+             if (y == cy && x == cx) {
+                 center_px = ((uint32_t)b2 << 16) | ((uint32_t)b1 << 8) | (uint32_t)b0;
+@@ -279,6 +298,8 @@
+     volatile uint64_t last_sel_ret;
+     volatile uint64_t fb_sels8;
+     volatile uint64_t fb_async_info;
++    volatile uint64_t best_md_info;
++    volatile uint64_t surf2_wh;
+ };
+ struct g238_surf_state g238_surf;
+ }
+@@ -379,26 +400,35 @@
+ 
+         uint32_t snz = 0;
+         uint32_t spx = 0;
+-        if (md && w > 0 && h > 0 && w <= 4096U && h <= 4096U && bpr >= w * 4U && bpr <= sizeof(g225_samplebuf)) {
++        uint64_t md_info = (md != nullptr ? (1ULL << 60) : (md_obj != nullptr ? (2ULL << 60) : 0ULL));
++        uint32_t sbpp = (w > 0U && bpr >= w) ? (bpr / w) : 0U;
++        if (sbpp > 4U) sbpp = 4U;
++        if (md && w > 0 && h > 0 && w <= 4096U && h <= 4096U && sbpp >= 1U && bpr <= sizeof(g225_samplebuf)) {
+             IOByteCount md_len = md->getLength();
+-            uint32_t step = (h > 16U) ? (h / 16U) : 1U;
+-            uint32_t rbytes = (w < 1080U ? w : 1080U) * 4U;
++            uint32_t step = (h > 32U) ? (h / 32U) : 1U;
++            uint32_t rbytes = bpr;
++            IOByteCount first_got = 0;
+             for (uint32_t y = 0; y < h; y += step) {
+                 IOByteCount off = (IOByteCount)y * (IOByteCount)bpr;
+                 if (off + rbytes > md_len) break;
+-                if (md->readBytes(off, g225_samplebuf, rbytes) < rbytes) break;
+-                for (uint32_t x = 0; x + 3U < rbytes; x += 4U) {
+-                    uint8_t b0 = g225_samplebuf[x + 0U];
+-                    uint8_t b1 = g225_samplebuf[x + 1U];
+-                    uint8_t b2 = g225_samplebuf[x + 2U];
+-                    if ((b0 | b1 | b2) != 0) {
++                IOByteCount got = md->readBytes(off, g225_samplebuf, rbytes);
++                if (y == 0) first_got = got;
++                if (got < rbytes) break;
++                for (uint32_t x = 0; x < rbytes; x++) {
++                    if (g225_samplebuf[x] != 0) {
+                         snz++;
+                         if (spx == 0) {
+-                            spx = ((uint32_t)b2 << 16) | ((uint32_t)b1 << 8) | (uint32_t)b0;
++                            uint32_t p = (x + 3U < rbytes)
++                                ? ((uint32_t)g225_samplebuf[x] | ((uint32_t)g225_samplebuf[x+1] << 8) | ((uint32_t)g225_samplebuf[x+2] << 16))
++                                : (uint32_t)g225_samplebuf[x];
++                            spx = p ? p : (uint32_t)g225_samplebuf[x];
+                         }
+                     }
+                 }
+             }
++            md_info |= (((uint64_t)first_got & 0xfffffffULL) << 32) | ((uint64_t)md_len & 0xffffffffULL);
++        } else if (md) {
++            md_info |= ((uint64_t)md->getLength() & 0xffffffffULL);
+         }
+ 
+         uint64_t area = (uint64_t)w * (uint64_t)h;
+@@ -411,6 +441,9 @@
+         }
+         uint64_t score = (snz > 0 ? (1ULL << 40) : 0ULL) + area;
+         if (score >= best_score) {
++            if (best_w || best_h) {
++                __atomic_store_n(&g238_surf.surf2_wh, ((uint64_t)best_w << 32) | (uint64_t)best_h, __ATOMIC_RELAXED);
++            }
+             best_score = score;
+             best_id = sid;
+             best_w = w;
+@@ -419,6 +452,7 @@
+             best_fmt = fmt;
+             best_snz = snz;
+             best_spx = spx;
++            __atomic_store_n(&g238_surf.best_md_info, md_info, __ATOMIC_RELAXED);
+         }
+         surf->release();
+     }
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1934,7 +1934,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V240 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V241 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -306,6 +306,8 @@
+     volatile uint64_t last_sel_ret;
+     volatile uint64_t fb_sels8;
+     volatile uint64_t fb_async_info;
++    volatile uint64_t best_md_info;
++    volatile uint64_t surf2_wh;
+ };
+ extern struct g238_surf_state g238_surf;
+ struct g225_diag_state {
+@@ -483,7 +485,7 @@
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+     if (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) > 0ULL) {
+-        g104_progress_cell("V240 LIVE", 240, 0);
++        g104_progress_cell("V241 LIVE", 241, 0);
+         g104_progress_cell("SW/BLIT",
+             (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) << 32) |
+             (__atomic_load_n(&g224_blit.blits, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+@@ -506,7 +508,7 @@
+         if (sr && lr1 >= 0x180000000ULL + sr) lr1 -= sr;
+         if (sr && lr2 >= 0x180000000ULL + sr) lr2 -= sr;
+         if (sr && lr3 >= 0x180000000ULL + sr) lr3 -= sr;
+-        g104_progress_cell("V240 SEGV", 240, 0);
++        g104_progress_cell("V241 SEGV", 241, 0);
+         g104_progress_cell("SB T/A/S/N",
+             ((tr & 0xffffULL) << 48) | ((ab & 0xffffULL) << 32) |
+             ((sv & 0xffffULL) << 16) | ((uint64_t)(uint32_t)nprocs & 0xffffULL), 1);
+@@ -550,7 +552,7 @@
+     uint64_t dlt_bb = cur_bb - g240_prev_bb;
+     g240_prev_sb = cur_sb;
+     g240_prev_bb = cur_bb;
+-    g104_progress_cell("V240 RUN", 240, 0);
++    g104_progress_cell("V241 BLIT", 241, 0);
+     g104_progress_cell("FB CALL/SW",
+         (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
+         (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+@@ -567,19 +569,19 @@
+     g104_progress_cell("SUC C/CR",
+         (__atomic_load_n(&g238_surf.uc_calls, __ATOMIC_ACQUIRE) << 32) |
+         (__atomic_load_n(&g238_surf.create_calls, __ATOMIC_ACQUIRE) & 0xffffffffULL), 5);
+-    g104_progress_cell("SUC CR/RT", __atomic_load_n(&g238_surf.create_last_ret, __ATOMIC_ACQUIRE), 6);
+-    g104_progress_cell("BEST W/H", __atomic_load_n(&g225_diag.best_wh, __ATOMIC_ACQUIRE), 7);
+-    g104_progress_cell("SB/BB CNT", (cur_sb << 32) | (cur_bb & 0xffffffffULL), 8);
+-    g104_progress_cell("SB/BB DLT", (dlt_sb << 32) | (dlt_bb & 0xffffffffULL), 9);
+-    g104_progress_cell("FB M_HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 10);
+-    g104_progress_cell("WDT PETS", __atomic_load_n(&g181_wdt_pets, __ATOMIC_ACQUIRE), 11);
+-    g104_progress_cell("SB F6", __atomic_load_n(&g226_snap.sb_f[5], __ATOMIC_ACQUIRE), 12);
+-    g104_progress_cell("SB F8", __atomic_load_n(&g231_deep.sb_f_deep[1], __ATOMIC_ACQUIRE), 13);
+-    g104_progress_cell("SB F10", __atomic_load_n(&g231_deep.sb_f_deep[3], __ATOMIC_ACQUIRE), 14);
+-    g104_progress_cell("SB F12", __atomic_load_n(&g231_deep.sb_f_deep[5], __ATOMIC_ACQUIRE), 15);
++    g104_progress_cell("BEST W/H", __atomic_load_n(&g225_diag.best_wh, __ATOMIC_ACQUIRE), 6);
++    g104_progress_cell("BPR/FMT", __atomic_load_n(&g225_diag.best_bpr_fmt, __ATOMIC_ACQUIRE), 7);
++    g104_progress_cell("MD/GOT/LN", __atomic_load_n(&g238_surf.best_md_info, __ATOMIC_ACQUIRE), 8);
++    g104_progress_cell("SURF2 W/H", __atomic_load_n(&g238_surf.surf2_wh, __ATOMIC_ACQUIRE), 9);
++    g104_progress_cell("NZ/PX", __atomic_load_n(&g225_diag.best_nz_px, __ATOMIC_ACQUIRE), 10);
+     g104_progress_cell("BLIT ST/C",
+         (__atomic_load_n(&g224_blit.stage, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g224_blit.surf_cap_id, __ATOMIC_ACQUIRE) & 0xffffffffULL), 16);
++        (__atomic_load_n(&g224_blit.surf_cap_id, __ATOMIC_ACQUIRE) & 0xffffffffULL), 11);
++    g104_progress_cell("SB/BB CNT", (cur_sb << 32) | (cur_bb & 0xffffffffULL), 12);
++    g104_progress_cell("SB/BB DLT", (dlt_sb << 32) | (dlt_bb & 0xffffffffULL), 13);
++    g104_progress_cell("FB SELS8", __atomic_load_n(&g238_surf.fb_sels8, __ATOMIC_ACQUIRE), 14);
++    g104_progress_cell("WDT PETS", __atomic_load_n(&g181_wdt_pets, __ATOMIC_ACQUIRE), 15);
++    g104_progress_cell("FB M_HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 16);
+     g104_progress_cell("SW S0/MSK", __atomic_load_n(&g189_fb.fb_swap_w1, __ATOMIC_ACQUIRE), 17);
+     if (g211_sb.cf_msg[0]) {
+         g188_render_slice("E0:", g211_sb.cf_msg, 30, 18);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V240 LIVE", 0);
++		g0345d_batch_cell("G0345D XNU V241 LIVE", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

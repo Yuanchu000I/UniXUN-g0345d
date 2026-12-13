@@ -1,0 +1,59 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V41", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V42", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V41 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V42 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -475,6 +475,7 @@
+  * used like any other.
+  */
+ extern void g0345d_bsd_step(unsigned int, boolean_t);
++extern void g0345d_root_value(unsigned int);
+ 
+ void
+ bsd_init(void)
+@@ -1017,6 +1018,7 @@
+ 
+ 	bsd_init_kprintf("calling VFS_ROOT\n");
+ 	/* Get the vnode for '/'.  Set fdp->fd_fd.fd_cdir to reference it. */
++	g0345d_bsd_step(60U, FALSE);
+ 	if (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {
+ 		panic("bsd_init: cannot find root vnode: %s", PE_boot_args());
+ 	}
+@@ -1027,6 +1029,7 @@
+ 	set_rootvnode(init_rootvnode);
+ 	lck_rw_unlock_exclusive(&rootvnode_rw_lock);
+ 	init_rootvnode = NULLVP;  /* use rootvnode after this point */
++	g0345d_bsd_step(60U, TRUE);
+ 
+ 
+ 	if (!bsd_rooted_ramdisk()) {
+@@ -1044,10 +1047,12 @@
+ 
+ 		if (require_rootauth) {
+ 			/* enforce sealedness */
++			g0345d_bsd_step(61U, FALSE);
+ 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
+ 			if (autherr) {
+ 				panic("rootvp not authenticated after mounting");
+ 			}
++			g0345d_bsd_step(61U, TRUE);
+ 		}
+ 	}
+ 	g0345d_bsd_step(54U, TRUE);

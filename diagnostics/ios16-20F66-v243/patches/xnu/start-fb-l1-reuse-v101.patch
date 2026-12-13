@@ -1,0 +1,67 @@
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -716,24 +716,56 @@
+ LEXT(g0345d_stage5_tables_done)
+ 
+ 	// Stage 5 diagnostic identity mapping: one 2 MiB Device/XN block.
+-	// Actual TCR uses 4 KiB granules and a 39-bit TTBR0 VA space.
+-	// Refuse an occupied L1[2]; never overwrite an existing kernel mapping.
++	// Native 4 KiB / 39-bit TTBR0: FB is L1[2], L2[26]. A kernel
++	// window in 0x80000000..0xbfffffff already owns this L1 TABLE.
++	// Reuse only an allocated bootstrap L2; never replace a live leaf.
+ 	.globl EXT(g0345d_stage5_fb_map_probe)
+ LEXT(g0345d_stage5_fb_map_probe)
+ 	ldr	x11, [x25, #16]
+-	cbnz	x11, EXT(g0345d_stage5_fb_slot_busy)
+-	// x2 is the last allocated page; the original pool was fully zeroed.
++	cbnz	x11, Lstage5_fb_reuse_l2
++	// x2 is the last allocated page; the whole pool was zeroed above.
+ 	add	x2, x2, PGBYTES
+ 	add	x10, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
+ 	cmp	x2, x10
+ 	b.hs	Lbootstrap_tables_exhausted
+-	// MAIR AttrIdx3 is Device-nGnRnE. Preserve AF/SH/NG template bits.
++	mov	x12, x2
++	b	Lstage5_fb_check_leaf
++Lstage5_fb_reuse_l2:
++	// Require the exact bootstrap table template, rejecting invalid/block
++	// descriptors, unaligned pointers and unexpected/reserved attributes.
++	and	x12, x11, #(ARM_TTE_TABLE_MASK)
++	orr	x13, x12, #(ARM_TTE_BOOT_TABLE)
++	cmp	x11, x13
++	b.ne	EXT(g0345d_stage5_fb_slot_busy)
++	// Pages 0 and 1 are L1 roots, not L2. Do not dereference outside the
++	// allocated prefix, even when the pointer is inside the reserved pool.
++	add	x10, x25, #2, lsl #12
++	cmp	x12, x10
++	b.lo	EXT(g0345d_stage5_fb_slot_busy)
++	cmp	x12, x2
++	b.hi	EXT(g0345d_stage5_fb_slot_busy)
++	add	x10, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	cmp	x12, x10
++	b.hs	EXT(g0345d_stage5_fb_slot_busy)
++Lstage5_fb_check_leaf:
++	// Same AF/SH/NG, MAIR AttrIdx3 Device-nGnRnE and XN bits as V99.
+ 	MOV64 x9, (0x83400000 | (ARM_TTE_BOOT_BLOCK & ~ARM_TTE_BLOCK_ATTRINDXMASK) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
+-	str	x9, [x2, #208]
+-	and	x11, x2, #(ARM_TTE_TABLE_MASK)
++	ldr	x13, [x12, #208]
++	cbz	x13, Lstage5_fb_write_leaf
++	cmp	x13, x9
++	b.ne	EXT(g0345d_stage5_fb_slot_busy)
++	b	Lstage5_fb_publish
++Lstage5_fb_write_leaf:
++	str	x9, [x12, #208]
++Lstage5_fb_publish:
++	// Prepare the leaf before publishing a NEW parent. Reuse consumes no
++	// pool pages and leaves the existing parent descriptor unchanged.
++	dsb	ishst
++	cbnz	x11, Lstage5_fb_visible
++	and	x11, x12, #(ARM_TTE_TABLE_MASK)
+ 	orr	x11, x11, #(ARM_TTE_BOOT_TABLE)
+-	// Publish the parent only after preparing the sole L2 leaf.
+ 	str	x11, [x25, #16]
++Lstage5_fb_visible:
+ 	dsb	ish
+ 	.globl EXT(g0345d_stage5_fb_map_done)
+ LEXT(g0345d_stage5_fb_map_done)

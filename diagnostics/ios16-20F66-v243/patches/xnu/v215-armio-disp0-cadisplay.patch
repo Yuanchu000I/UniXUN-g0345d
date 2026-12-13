@@ -1,0 +1,172 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -180,9 +180,16 @@
+                 return kIOReturnSuccess;
+             }
+             return kIOReturnBadArgument;
+-        case 29: /* GetDisplayArea: 0 in, 8-byte struct out (physical mm width, height for 5.5" 16:9) */
++        case 18: /* IsMainDisplay: 0 in, 1 scalar out (1 = primary built-in display) */
++            if (args->scalarOutput && args->scalarOutputCount >= 1) {
++                args->scalarOutput[0] = 1ULL;
++                args->scalarOutputCount = 1;
++                return kIOReturnSuccess;
++            }
++            return kIOReturnBadArgument;
++        case 29: /* GetDisplayArea: 0 in, 8-byte struct out (two IEEE-754 float32 physical mm: 68.0f x 121.0f) */
+             if (args->structureOutput && args->structureOutputSize >= 8) {
+-                uint32_t area[2] = { 68U, 121U };
++                uint32_t area[2] = { 0x42880000U, 0x42f20000U }; /* 68.0f, 121.0f */
+                 memcpy(args->structureOutput, area, sizeof(area));
+                 args->structureOutputSize = sizeof(area);
+                 return kIOReturnSuccess;
+@@ -242,7 +249,19 @@
+     fb->setProperty("display-height", 1920ULL, 32);
+     fb->setProperty("IOMFBMaxSrcPixels", 1080ULL * 1920ULL, 32);
+     fb->setProperty("IOMFBDisplayRefresh", 60ULL, 32);
++    fb->setProperty("DisplayWidth", 1080ULL, 32);
++    fb->setProperty("DisplayHeight", 1920ULL, 32);
+     fb->setProperty("IOMFBUUID", "47303334-3544-0000-0000-000000000001");
++    {
++        OSDictionary *layers = OSDictionary::withCapacity(1);
++        OSNumber *maxl = OSNumber::withNumber(1ULL, 32);
++        if (layers && maxl) {
++            layers->setObject("MaxNumLayers", maxl);
++            fb->setProperty("IOMFBNumLayers", layers);
++        }
++        if (maxl) maxl->release();
++        if (layers) layers->release();
++    }
+     if (!fb->attach(provider)) {
+         fb->release();
+         return;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1934,7 +1934,7 @@
+     if (reason->osr_namespace != OS_REASON_DYLD) {
+         extern volatile uint64_t g184_open_fail;
+         extern char g184_open_path[128];
+-        g0345d_gic_value("V214 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("V215 EXIT NS", reason->osr_namespace, 0);
+         g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
+         g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
+         g0345d_batch_cell("LAST FAIL OPEN:", 3);
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -428,54 +428,72 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V214 SBTRP", 214, 0);
+-    g104_progress_cell("SB TR/PID",
++    g104_progress_cell("V215 CADSP", 215, 0);
++    g104_progress_cell("FB REG/OPN",
++        (__atomic_load_n(&g189_fb.fb_reg, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
++    g104_progress_cell("FB CALL/SW",
++        (__atomic_load_n(&g189_fb.fb_calls, __ATOMIC_ACQUIRE) << 32) |
++        (__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_ACQUIRE) & 0xffffffffULL), 2);
++    g104_progress_cell("FB SELS LO", __atomic_load_n(&g189_fb.fb_sels_lo, __ATOMIC_ACQUIRE), 3);
++    g104_progress_cell("FB SELS HI", __atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_ACQUIRE), 4);
++    g104_progress_cell("FB LAST", __atomic_load_n(&g189_fb.fb_last, __ATOMIC_ACQUIRE), 5);
++    g104_progress_cell("FB SW W0", __atomic_load_n(&g189_fb.fb_swap_w0, __ATOMIC_ACQUIRE), 6);
++    g104_progress_cell("FB SW W1", __atomic_load_n(&g189_fb.fb_swap_w1, __ATOMIC_ACQUIRE), 7);
++    {
++        uint64_t b_ex = __atomic_load_n(&g188_bb.bb_exec_n, __ATOMIC_ACQUIRE);
++        uint64_t b_xt = __atomic_load_n(&g188_bb.bb_exit_n, __ATOMIC_ACQUIRE);
++        uint64_t b_pd = __atomic_load_n(&g188_bb.bb_pid, __ATOMIC_RELAXED);
++        uint64_t b_rv = __atomic_load_n(&g188_bb.bb_last_rv, __ATOMIC_RELAXED);
++        g104_progress_cell("BB ST",
++            ((b_ex & 0xffffULL) << 48) | ((b_xt & 0xffffULL) << 32) |
++            ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 8);
++    }
++    g104_progress_cell("SB TR/ABT",
+         (__atomic_load_n(&g214_sbt.trap_cnt, __ATOMIC_ACQUIRE) << 32) |
+-        ((uint64_t)__atomic_load_n(&g214_sbt.trap_pid, __ATOMIC_ACQUIRE) & 0xffffffffULL), 1);
+-    g104_progress_cell("SB PC", __atomic_load_n(&g214_sbt.trap_pc, __ATOMIC_ACQUIRE), 2);
+-    g104_progress_cell("SB LR", __atomic_load_n(&g214_sbt.trap_lr, __ATOMIC_ACQUIRE), 3);
+-    g104_progress_cell("SB SR", __atomic_load_n(&g214_sbt.trap_sr, __ATOMIC_ACQUIRE), 4);
+-    g104_progress_cell("SB MH", __atomic_load_n(&g214_sbt.trap_mh, __ATOMIC_ACQUIRE), 5);
+-    g104_progress_cell("SB ESR", __atomic_load_n(&g214_sbt.trap_esr, __ATOMIC_ACQUIRE), 6);
+-    g104_progress_cell("SB X0", __atomic_load_n(&g214_sbt.trap_x0, __ATOMIC_ACQUIRE), 7);
+-    g104_progress_cell("SB X1", __atomic_load_n(&g214_sbt.trap_x1, __ATOMIC_ACQUIRE), 8);
+-    g104_progress_cell("SB X8", __atomic_load_n(&g214_sbt.trap_x8, __ATOMIC_ACQUIRE), 9);
+-    g104_progress_cell("SB LR1", __atomic_load_n(&g214_sbt.lr_chain[1], __ATOMIC_ACQUIRE), 10);
+-    g104_progress_cell("SB LR2", __atomic_load_n(&g214_sbt.lr_chain[2], __ATOMIC_ACQUIRE), 11);
+-    g104_progress_cell("SB LR3", __atomic_load_n(&g214_sbt.lr_chain[3], __ATOMIC_ACQUIRE), 12);
+-    g104_progress_cell("SB LR4", __atomic_load_n(&g214_sbt.lr_chain[4], __ATOMIC_ACQUIRE), 13);
+-    g104_progress_cell("SB LR5", __atomic_load_n(&g214_sbt.lr_chain[5], __ATOMIC_ACQUIRE), 14);
+-    g104_progress_cell("SB MSRC/FB",
+-        ((uint64_t)__atomic_load_n(&g214_sbt.msg_src, __ATOMIC_ACQUIRE) << 32) |
+-        (__atomic_load_n(&g189_fb.fb_opens, __ATOMIC_ACQUIRE) & 0xffffffffULL), 15);
+-    if (g214_sbt.trap_msg[0]) {
++        ((uint64_t)__atomic_load_n(&g211_sb.abrt_cnt, __ATOMIC_ACQUIRE) & 0xffffffffULL), 9);
++    {
++        uint64_t c_ex = __atomic_load_n(&g197_cm.cm_exec_n, __ATOMIC_ACQUIRE);
++        uint64_t c_xt = __atomic_load_n(&g197_cm.cm_exit_n, __ATOMIC_ACQUIRE);
++        uint64_t c_pd = __atomic_load_n(&g197_cm.cm_pid, __ATOMIC_RELAXED);
++        uint64_t c_rv = __atomic_load_n(&g197_cm.cm_last_rv, __ATOMIC_RELAXED);
++        g104_progress_cell("CM ST",
++            ((c_ex & 0xffffULL) << 48) | ((c_xt & 0xffffULL) << 32) |
++            ((c_pd & 0xffffULL) << 16) | (c_rv & 0xffffULL), 10);
++    }
++    g104_progress_cell("NPROCS", (uint64_t)(uint32_t)nprocs, 11);
++    {
++        extern volatile uint64_t g185_vfs_ops;
++        g104_progress_cell("VFS OPS", __atomic_load_n(&g185_vfs_ops, __ATOMIC_ACQUIRE), 12);
++    }
++    {
++        uint64_t tpc = __atomic_load_n(&g214_sbt.trap_pc, __ATOMIC_ACQUIRE);
++        uint64_t tsr = __atomic_load_n(&g214_sbt.trap_sr, __ATOMIC_ACQUIRE);
++        g104_progress_cell("SB UPC", (tpc > tsr) ? (tpc - tsr) : tpc, 13);
++    }
++    g188_render_slice("E1:", g188_bb.exec_list, 0, 14);
++    g188_render_slice("E2:", g188_bb.exec_list, 30, 15);
++    g188_render_slice("B1:", g187_st.bad_list, 0, 16);
++    g188_render_slice("B2:", g188_bb.bad_list2, 0, 17);
++    if (g214_sbt.trap_msg[0] || g211_sb.sb_stderr[0]) {
++        const char *src = g214_sbt.trap_msg[0] ? g214_sbt.trap_msg : g211_sb.sb_stderr;
+         for (unsigned j = 0; j < 2U; j++) {
+             char line[34];
+             unsigned k = 0;
+             unsigned base = j * 33U;
+             for (; k < 33U; k++) {
+-                char c = g214_sbt.trap_msg[base + k];
++                char c = src[base + k];
+                 if (!c) break;
+                 line[k] = (c >= 32 && c <= 126) ? c : ' ';
+             }
+             line[k] = 0;
+             if (!os_atomic_load(&g104_fault_claim, acquire)) {
+-                g0345d_batch_cell(line, 16U + j);
++                g0345d_batch_cell(line, 18U + j);
+             }
+         }
+     } else {
+-        g188_render_slice("B1:", g187_st.bad_list, 0, 16);
+-        g188_render_slice("SO:", g187_st.sb_open, 0, 17);
+-    }
+-    g188_render_slice("SO:", g187_st.sb_open, 0, 18);
+-    {
+-        uint64_t b_ex = __atomic_load_n(&g188_bb.bb_exec_n, __ATOMIC_ACQUIRE);
+-        uint64_t b_xt = __atomic_load_n(&g188_bb.bb_exit_n, __ATOMIC_ACQUIRE);
+-        uint64_t b_pd = __atomic_load_n(&g188_bb.bb_pid, __ATOMIC_RELAXED);
+-        uint64_t b_rv = __atomic_load_n(&g188_bb.bb_last_rv, __ATOMIC_RELAXED);
+-        g104_progress_cell("BB ST",
+-            ((b_ex & 0xffffULL) << 48) | ((b_xt & 0xffffULL) << 32) |
+-            ((b_pd & 0xffffULL) << 16) | (b_rv & 0xffffULL), 19);
++        g188_render_slice("SO:", g187_st.sb_open, 0, 18);
++        g188_render_slice("BO:", g188_bb.bb_open, 0, 19);
+     }
+     g104_progress_cell("IRQ N", g103.irq_n, 26);
+     g104_progress_cell("IRQ IAR", g103.iar, 27);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V214 SBTRP", 0);
++		g0345d_batch_cell("G0345D XNU V215 CADSP", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

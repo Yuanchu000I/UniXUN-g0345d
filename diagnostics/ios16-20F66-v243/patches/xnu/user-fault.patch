@@ -1,0 +1,177 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V70", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V71", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V70 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V71 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -129,11 +129,11 @@
+ 
+ 
+ 
+ extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
+ extern void g0345d_trace(const char *);
+-/* V70 diagnostic-only, one-shot PID 1 user-return observation.
++/* V71 diagnostic-only, one-shot PID 1 user-return observation.
+  * The context is read-only; no user memory access, logging, allocation or locks.
+  */
+ extern void g0345d_userland_stage(unsigned int, uint64_t);
+ static uint32_t g0345d_boundary_seen[3];
+ static uint32_t g0345d_return_seen;
+@@ -191,10 +191,14 @@
+ 		return;
+ 	}
+ 	if (!os_atomic_cmpxchg(&g0345d_return_seen, 0U, 1U, relaxed)) {
+ 		return;
+ 	}
++	/* V71: retain the first observed return state when USER cells replace RET. */
++	g0345d_gic_value("ENTRY PC", get_saved_state_pc(state), 4);
++	g0345d_gic_value("ENTRY SP", get_saved_state_sp(state), 5);
++	g0345d_gic_value("ENTRY PSR", get_saved_state_cpsr(state), 6);
+ 	g0345d_gic_value("RET PC", get_saved_state_pc(state), 30);
+ 	g0345d_gic_value("RET SP", get_saved_state_sp(state), 31);
+ 	g0345d_gic_value("RET PSR", get_saved_state_cpsr(state), 32);
+ 	g0345d_userland_stage(0xfdU, get_saved_state_cpsr(state));
+ }
+@@ -214,10 +218,50 @@
+ 	g0345d_gic_value("USER PC", get_saved_state_pc(state), 30);
+ 	g0345d_gic_value("USER FAR", far, 31);
+ 	g0345d_gic_value("USER PSR", get_saved_state_cpsr(state), 32);
+ 	g0345d_gic_value("USER SP", get_saved_state_sp(state), 17);
+ 	g0345d_userland_stage(0x100U, esr);
++}
++
++/* V71: first target-thread instruction-abort handler only; original VM policy stays. */
++static uint32_t g0345d_fault_seen;
++static uint32_t g0345d_fault_stage_seen[6];
++
++__attribute__((noinline)) static void
++g0345d_user_fault_stage(unsigned int stage, uint64_t value)
++{
++	if (stage < 0x107U || stage > 0x10cU ||
++	    !g0345d_trace_is_exec_target() || !g0345d_trace_is_pid1() ||
++	    !os_atomic_load(&g0345d_fault_seen, relaxed)) {
++		return;
++	}
++	if (!os_atomic_cmpxchg(&g0345d_fault_stage_seen[stage - 0x107U], 0U, 1U, relaxed)) {
++		return;
++	}
++	if (stage == 0x109U) {
++		g0345d_gic_value("VM RC", value, 10);
++	}
++	g0345d_gic_value("FAULT STEP", ((uint64_t)stage << 32) | (value & 0xffffffffULL), 9);
++}
++
++__attribute__((noinline)) static boolean_t
++g0345d_begin_user_fault_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
++{
++	if (os_atomic_load(&g0345d_fault_seen, relaxed) ||
++	    ESR_EC(esr) != ESR_EC_IABORT_EL0 || !g0345d_trace_is_exec_target() ||
++	    state == NULL || !is_saved_state64(state) ||
++	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
++		return FALSE;
++	}
++	if (!os_atomic_cmpxchg(&g0345d_fault_seen, 0U, 1U, relaxed)) {
++		return FALSE;
++	}
++	g0345d_gic_value("FAULT ESR", esr, 7);
++	g0345d_gic_value("FAULT VA", far, 8);
++	g0345d_gic_value("VM RC", ~0ULL, 10);
++	g0345d_user_fault_stage(0x107U, 0);
++	return TRUE;
+ }
+ 
+ void sleh_irq(arm_saved_state_t *);
+ void sleh_fiq(arm_saved_state_t *);
+ void sleh_serror(arm_context_t *context, uint32_t esr, vm_offset_t far);
+@@ -1458,10 +1502,13 @@
+ 
+ 	if (ml_at_interrupt_context()) {
+ 		panic_with_thread_kernel_state("Apparently on interrupt stack when taking user abort!\n", state);
+ 	}
+ 
++	/* Observe only this invocation; never modify the fault or VM result. */
++	boolean_t g0345d_fault_probe = g0345d_begin_user_fault_probe(state, esr, fault_addr);
++
+ 	thread->iotier_override = THROTTLE_LEVEL_NONE; /* Reset IO tier override before handling abort from userspace */
+ 
+ 	if (!is_vm_fault(fault_code) &&
+ 	    thread->t_rr_state.trr_fault_state != TRR_FAULT_NONE) {
+ 		thread_reset_pcs_done_faulting(thread);
+@@ -1486,27 +1533,39 @@
+ 		}
+ 		if (result != KERN_SUCCESS) {
+ 
+ 			{
+ 				/* We have to fault the page in */
++				if (g0345d_fault_probe) {
++					g0345d_user_fault_stage(0x108U, (uint64_t)fault_type);
++				}
+ 				result = vm_fault(map, vm_fault_addr, fault_type,
+ 				    /* change_wiring */ FALSE, VM_KERN_MEMORY_NONE, THREAD_ABORTSAFE,
+ 				    /* caller_pmap */ NULL, /* caller_pmap_addr */ 0);
++				if (g0345d_fault_probe) {
++					g0345d_user_fault_stage(0x109U, (uint64_t)(uint32_t)result);
++				}
+ 			}
+ 		}
+ 		if (thread->t_rr_state.trr_fault_state != TRR_FAULT_NONE) {
+ 			thread_reset_pcs_done_faulting(thread);
+ 		}
+ 		if (result == KERN_SUCCESS || result == KERN_ABORTED) {
++			if (g0345d_fault_probe) {
++				g0345d_user_fault_stage(0x10aU, (uint64_t)(uint32_t)result);
++			}
+ 			return;
+ 		}
+ 
+ 		/*
+ 		 * vm_fault() should never return KERN_FAILURE for page faults from user space.
+ 		 * If it does, we're leaking preemption disables somewhere in the kernel.
+ 		 */
+ 		if (__improbable(result == KERN_FAILURE)) {
++			if (g0345d_fault_probe) {
++				g0345d_user_fault_stage(0x10bU, (uint64_t)(uint32_t)result);
++			}
+ 			panic("vm_fault() KERN_FAILURE from user fault on thread %p", thread);
+ 		}
+ 
+ 		codes[0] = result;
+ 	} else if (is_alignment_fault(fault_code)) {
+@@ -1571,10 +1630,13 @@
+ 	bool is_data_abort = (ESR_EC(esr) == ESR_EC_DABORT_EL0);
+ 	if (user_fault_addr_matches_pac_error_code(fault_addr, is_data_abort)) {
+ 		exc |= EXC_PTRAUTH_BIT;
+ 	}
+ #endif /* __has_feature(ptrauth_calls) */
++	if (g0345d_fault_probe) {
++		g0345d_user_fault_stage(0x10cU, (uint64_t)(uint32_t)codes[0]);
++	}
+ 	exception_triage(exc, codes, numcodes);
+ 	__builtin_unreachable();
+ }
+ 
+ static void

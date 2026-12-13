@@ -1,0 +1,223 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1187,10 +1187,12 @@
+ #endif /* DEVELOPMENT || DEBUG */
+ 
+ 	bsd_init_kprintf("done\n");
+ }
+ 
++extern void g0345d_user_boundary(unsigned int, uint64_t);
++
+ void
+ bsdinit_task(void)
+ {
+ 	proc_t p = current_proc();
+ 
+@@ -1217,10 +1219,11 @@
+ 
+ 	bsd_init_kprintf("bsd_do_post - done");
+ 
+ 	g0345d_bsd_step(63U, FALSE);
+ 	load_init_program(p);
++	g0345d_user_boundary(0xfaU, 0);
+ 	lock_trace = 1;
+ }
+ 
+ kern_return_t
+ bsd_autoconf(void)
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V68", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V69", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V68 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V69 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -895,10 +895,18 @@
+ restore_and_check_ast:
+ 	mov		x0, x19								// restore x0
+ 	b	user_take_ast							// Service pending asts
+ no_asts:
+ 
++	/* V69: observe the saved EL0 state once, before register restoration.
++	 * x21/x28 are callee-saved; x3 is live and must be reloaded afterward. */
++	mov		x0, x21
++	PUSH_FRAME
++	bl		EXT(g0345d_return_to_user_probe)
++	POP_FRAME
++	mrs		x3, TPIDR_EL1
++
+ 
+ #if PRECISE_USER_KERNEL_TIME
+ 	mov		x19, x3						// Preserve thread pointer across function call
+ 	PUSH_FRAME
+ 	bl		EXT(recount_enter_user)
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -40,10 +40,11 @@
+ 
+ #include <kern/debug.h>
+ #include <kern/restartable.h>
+ #include <kern/socd_client.h>
+ #include <kern/thread.h>
++#include <kern/task.h>
+ #include <mach/exception.h>
+ #include <mach/arm/traps.h>
+ #include <mach/vm_types.h>
+ #include <mach/machine/thread_status.h>
+ 
+@@ -128,10 +129,79 @@
+ 
+ 
+ 
+ extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
+ extern void g0345d_trace(const char *);
++/* V69 diagnostic-only, one-shot PID 1 user-return observation.
++ * The context is read-only; no user memory access, logging, allocation or locks.
++ */
++extern void g0345d_userland_stage(unsigned int, uint64_t);
++static uint32_t g0345d_boundary_seen[3];
++static uint32_t g0345d_return_seen;
++static uint32_t g0345d_sync_seen;
++
++__attribute__((noinline)) static boolean_t
++g0345d_trace_is_pid1(void)
++{
++	task_t task = current_task();
++	return get_bsdtask_info(task) != NULL && pid_from_task(task) == 1;
++}
++
++void g0345d_user_boundary(unsigned int stage, uint64_t value);
++__attribute__((noinline)) void
++g0345d_user_boundary(unsigned int stage, uint64_t value)
++{
++	if (stage < 0xfaU || stage > 0xfcU || !g0345d_trace_is_pid1()) {
++		return;
++	}
++	if (stage != 0xfaU && !os_atomic_load(&g0345d_boundary_seen[0], relaxed)) {
++		return;
++	}
++	if (!os_atomic_cmpxchg(&g0345d_boundary_seen[stage - 0xfaU], 0U, 1U, relaxed)) {
++		return;
++	}
++	g0345d_userland_stage(stage, value);
++}
++
++void g0345d_return_to_user_probe(arm_saved_state_t *state);
++__attribute__((noinline)) void
++g0345d_return_to_user_probe(arm_saved_state_t *state)
++{
++	if (os_atomic_load(&g0345d_return_seen, relaxed) ||
++	    !os_atomic_load(&g0345d_boundary_seen[0], relaxed) ||
++	    state == NULL || !is_saved_state64(state) ||
++	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
++		return;
++	}
++	if (!os_atomic_cmpxchg(&g0345d_return_seen, 0U, 1U, relaxed)) {
++		return;
++	}
++	g0345d_gic_value("RET PC", get_saved_state_pc(state), 30);
++	g0345d_gic_value("RET SP", get_saved_state_sp(state), 31);
++	g0345d_gic_value("RET PSR", get_saved_state_cpsr(state), 32);
++	g0345d_userland_stage(0xfdU, get_saved_state_cpsr(state));
++}
++
++__attribute__((noinline)) static void
++g0345d_first_user_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
++{
++	if (os_atomic_load(&g0345d_sync_seen, relaxed) ||
++	    !os_atomic_load(&g0345d_boundary_seen[0], relaxed) ||
++	    state == NULL || !is_saved_state64(state) ||
++	    !PSR64_IS_USER64(get_saved_state_cpsr(state)) || !g0345d_trace_is_pid1()) {
++		return;
++	}
++	if (!os_atomic_cmpxchg(&g0345d_sync_seen, 0U, 1U, relaxed)) {
++		return;
++	}
++	g0345d_gic_value("USER PC", get_saved_state_pc(state), 30);
++	g0345d_gic_value("USER FAR", far, 31);
++	g0345d_gic_value("USER PSR", get_saved_state_cpsr(state), 32);
++	g0345d_gic_value("USER SP", get_saved_state_sp(state), 17);
++	g0345d_userland_stage(0x100U, esr);
++}
++
+ void sleh_irq(arm_saved_state_t *);
+ void sleh_fiq(arm_saved_state_t *);
+ void sleh_serror(arm_context_t *context, uint32_t esr, vm_offset_t far);
+ void sleh_invalid_stack(arm_context_t *context, uint32_t esr, vm_offset_t far) __dead2;
+ 
+@@ -627,10 +697,13 @@
+ 	    (tempDTraceTrapHook(EXC_BAD_INSTRUCTION, state, 0, 0) == KERN_SUCCESS))) {
+ 		return;
+ 	}
+ #endif
+ 	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
++	if (is_user) {
++		g0345d_first_user_sync_probe(state, esr, far);
++	}
+ 
+ 	/*
+ 	 * Use KERNEL_DEBUG_CONSTANT_IST here to avoid producing tracepoints
+ 	 * that would disclose the behavior of PT_DENY_ATTACH processes.
+ 	 */
+--- a/osfmk/kern/ast.c
++++ b/osfmk/kern/ast.c
+@@ -76,10 +76,12 @@
+ #endif
+ #include <mach/policy.h>
+ #include <security/mac_mach_internal.h> // for MACF AST hook
+ #include <stdatomic.h>
+ 
++extern void g0345d_user_boundary(unsigned int, uint64_t);
++
+ #if CONFIG_ARCADE
+ #include <kern/arcade.h>
+ #endif
+ 
+ static void __attribute__((noinline, noreturn, disable_tail_calls))
+@@ -222,10 +224,11 @@
+ 
+ #ifdef MACH_BSD
+ 	if (reasons & AST_BSD) {
+ 		thread_ast_clear(thread, AST_BSD);
+ 		bsd_ast(thread);
++		g0345d_user_boundary(0xfbU, (uint64_t)reasons);
+ 	}
+ #endif
+ 
+ #if CONFIG_MACF
+ 	if (reasons & AST_MACF) {
+@@ -369,10 +372,11 @@
+ 	    TH_SFLAG_RW_PROMOTED |
+ 	    TH_SFLAG_EXEC_PROMOTED |
+ 	    TH_SFLAG_FLOOR_PROMOTED |
+ 	    TH_SFLAG_PROMOTED |
+ 	    TH_SFLAG_DEPRESS));
++	g0345d_user_boundary(0xfcU, (uint64_t)reasons);
+ }
+ 
+ /*
+  * Set AST flags on current processor
+  * Called at splsched

@@ -6,7 +6,17 @@
 20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
 尚未完成完整图形界面启动。
 
-## 最新实机里程碑：2026-12-07（V223–V227）
+## 最新实机里程碑：2026-12-13（V243：G0345D 首次点亮真实 iOS 16.5 实机画面！）
+
+G0345D 纯易失性内存引导（零分区写入，XNU `8796.121.2` + **13 个原版 20F66 donor kext** + MockFS v3 `480` 节点 CPG 内存根文件系统）已实现 **iOS 16.5（20F66）`SpringBoard` 满屏实时像素直出**：
+
+- **V233–V237**：MockFS v3 扩容至 `480` 节点，补齐原版 20F66 排序字典、`langid.inv`、`CoreMaterial` 材质配方与亮度图、`UIKitCore`/`MaterialKit`/`SpringBoard*`/`CoverSheet` `Assets.car` 及 `AddressBookLegacy` 等框架配置；**`SpringBoard` 首次实现零崩溃存活**（`T=0, A=0, S=0`，16 个存活进程），`backboardd` 触发显示上电（`RequestPowerChange(1)`）。
+- **V239–V240**：有界看门狗上限放宽至 `420s`（硬件 30s WDT 仍保证自动恢复原厂 Android）后，`SpringBoard` 完整跑完启动并进入 `UIApplicationMain → GSEventRunModal → CFRunLoopRunSpecific`（`72,710` 次系统调用、零崩溃），用户态首次成功创建 **6 个真实 `IOSurface`**，`IOMobileFramebuffer` 交互达 `572` 次。
+- **V241–V243**：反汇编 20F66 `IOSurface.kext` 实锤 `IOMemoryDescriptor *` 偏移为 `+56`，补上 `md->prepare()` / `md->complete()` 并支持全格式像素直出。实机成功刷新 **76 帧实时画面**（`V243 LIVE`，`2,073,600` 非零像素 = `1080×1920` 满屏），显示清晰锐利的 iOS 16.5 白色界面与居中 5 个抗锯齿 `[?]` 缺字框（下一步 V244 补齐原版 20F66 `SFUI.ttf` 系统字体）。
+
+详见 [V243 首次实机亮屏里程碑与 227 补丁源码快照](diagnostics/ios16-20F66-v243/README.md)。
+
+## 既往里程碑：2026-12-07（V223–V227）
 
 G0345D 纯易失性内存引导（`fastboot boot` + RAM CPG 根文件系统 + `oem xnu-boot`，零分区写入）已基于 XNU 8796.121.2 + **13 个原版 20F66 donor kext**（`AMFI`、`CoreTrust`、`AppleImage4`、`IOSurface`、`IOHIDFamily`、`corecrypto` 等）打通完整核心用户态：
 

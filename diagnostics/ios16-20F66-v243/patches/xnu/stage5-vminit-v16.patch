@@ -1,0 +1,117 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -914,6 +914,29 @@
+ 
+ 	/* setup console output */
+ 	PE_init_printf(FALSE);
++	/* Diagnostic printf_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #30016\n"
++	    "movk x9, #33600, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #8\n"
++	    "mov w11, #0\n"
++	    "mov w12, #144\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ #if __arm64__
+ #if DEBUG
+@@ -922,8 +945,54 @@
+ #endif
+ 
+ 	cpu_machine_idle_init(TRUE);
++	/* Diagnostic idle_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #30826\n"
++	    "movk x9, #33600, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #8\n"
++	    "mov w11, #255\n"
++	    "mov w12, #224\n"
++	    "mov w13, #0\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 	PE_init_platform(TRUE, &BootCpuData);
++	/* Diagnostic platform_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #31636\n"
++	    "movk x9, #33600, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #8\n"
++	    "mov w11, #224\n"
++	    "mov w12, #80\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ #if __arm64__
+ 	extern bool cpu_config_correct;
+@@ -940,6 +1009,29 @@
+ #endif
+ 
+ 	cpu_timebase_init(TRUE);
++	/* Diagnostic timebase_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #32446\n"
++	    "movk x9, #33600, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #8\n"
++	    "mov w11, #80\n"
++	    "mov w12, #255\n"
++	    "mov w13, #64\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ #if KPERF
+ 	/* kptimer_curcpu_up() must be called after cpu_timebase_init */

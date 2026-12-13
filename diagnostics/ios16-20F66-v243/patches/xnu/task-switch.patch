@@ -1,0 +1,244 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -4898,21 +4898,38 @@
+ 	boolean_t proc_active;
+ 	boolean_t thread_active;
+ 	boolean_t reparent_traced_child = FALSE;
+ 	thread_t old_thread = current_thread();
++	const boolean_t g0345d_switch_pid1 = (old_proc->p_pid == 1);
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xb5U, (uint64_t)(1U));
++	}
+ 
+ 	thread_set_exec_promotion(old_thread);
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xb6U, (uint64_t)(1U));
++	}
+ 	old_proc = proc_refdrain_will_exec(old_proc);
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xb7U, (uint64_t)(1U));
++	}
+ 
+ 	new_proc = proc_refdrain_will_exec(new_proc);
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xb8U, (uint64_t)(1U));
++	}
+ 	/* extra proc ref returned to the caller */
+ 
+ 	assert(get_threadtask(new_thread) == new_task);
+ 	task_active = task_is_active(new_task);
+ 	proc_active = !(old_proc->p_lflag & P_LEXIT);
+ 
+ 	/* Check if the current thread is not aborted due to SIGKILL */
+ 	thread_active = thread_is_active(old_thread);
++
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xb9U, (uint64_t)(((task_active ? 1U : 0U) | (proc_active ? 2U : 0U) | (thread_active ? 4U : 0U))));
++	}
+ 
+ 	/*
+ 	 * Do not switch the proc if the new task or proc is already terminated
+ 	 * as a result of error in exec past point of no return
+@@ -4991,8 +5008,11 @@
+ 			new_proc->p_lflag |= P_LTRACE_WAIT;
+ 		}
+ 
+ 		proc_unlock(old_proc);
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xbaU, (uint64_t)(1U));
++	}
+ 
+ 		/* Update the list of proc knotes */
+ 		proc_transfer_knotes(old_proc, new_proc);
+ 
+@@ -5019,22 +5039,31 @@
+ 			proc_rele(old_proc);
+ 		}
+ 
+ 		proc_list_unlock();
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xbbU, (uint64_t)(1U));
++	}
+ 	} else {
+ 		task_terminate_internal(new_task);
+ 	}
+ 
+ 	proc_refwake_did_exec(new_proc);
+ 	proc_refwake_did_exec(old_proc);
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xbcU, (uint64_t)(1U));
++	}
+ 
+ 	/* Take a ref on initproc if it changed */
+ 	if (new_proc == initproc) {
+ 		initproc = proc_ref(new_proc, false);
+ 		assert(initproc != PROC_NULL);
+ 	}
+ 
+ 	thread_clear_exec_promotion(old_thread);
++	if (g0345d_switch_pid1) {
++		g0345d_userland_stage(0xbdU, (uint64_t)((reparent_traced_child ? 1U : 0U)));
++	}
+ 	proc_rele(old_proc);
+ 
+ 	if (reparent_traced_child) {
+ 		proc_t pp = proc_parent(old_proc);
+@@ -5123,8 +5152,9 @@
+ 	struct vnode_attr *vap = NULL;
+ 	struct vnode_attr *origvap = NULL;
+ 	int error;
+ 	int is_64 = IS_64BIT_PROCESS(p);
++	const boolean_t g0345d_outer_pid1 = (p->p_pid == 1);
+ 	struct vfs_context context;
+ 	struct uthread  *uthread = NULL;
+ 	task_t old_task = current_task();
+ 	task_t new_task = NULL;
+@@ -5233,8 +5263,11 @@
+ 		g0345d_userland_stage(0xb4U, (uint64_t)(uint32_t)error);
+ 	}
+ 	if (!error) {
+ 		p = proc_exec_switch_task(current_proc(), p, old_task, new_task, imgp->ip_new_thread, &inherit);
++	if (g0345d_outer_pid1) {
++		g0345d_userland_stage(0xbeU, (uint64_t)(1U));
++	}
+ 		/* proc ref returned */
+ 		should_release_proc_ref = TRUE;
+ 	}
+ 
+@@ -5247,11 +5280,20 @@
+ 		 * Enable new task IPC access if exec_activate_image() returned an
+ 		 * active task. (Checks active bit in ipc_task_enable() under lock).
+ 		 */
+ 		ipc_task_enable(new_task);
++	if (g0345d_outer_pid1) {
++		g0345d_userland_stage(0xbfU, (uint64_t)(1U));
++	}
+ 
+ 		exec_resettextvp(p, imgp);
++	if (g0345d_outer_pid1) {
++		g0345d_userland_stage(0xc0U, (uint64_t)(1U));
++	}
+ 		error = process_signature(p, imgp);
++	if (g0345d_outer_pid1) {
++		g0345d_userland_stage(0xc1U, (uint64_t)(error));
++	}
+ 	}
+ 
+ #if defined(HAS_APPLE_PAC)
+ 	if (imgp->ip_new_thread && !error) {
+@@ -5296,13 +5338,19 @@
+ 		 * exec_activate_image because task_bank_init checks entitlements that
+ 		 * aren't loaded until subsequent calls (including exec_resettextvp).
+ 		 */
+ 		error = proc_transstart(p, 0, 0);
++	if (g0345d_outer_pid1) {
++		g0345d_userland_stage(0xc2U, (uint64_t)(error));
++	}
+ 	}
+ 
+ 	if (!error) {
+ 		task_bank_init(new_task);
+ 		proc_transend(p, 0);
++		if (g0345d_outer_pid1) {
++			g0345d_userland_stage(0xc3U, (uint64_t)(1U));
++		}
+ 
+ 		// Don't inherit crash behavior across exec
+ 		p->p_crash_behavior = 0;
+ 		p->p_crash_behavior_deadline = 0;
+@@ -5402,8 +5450,11 @@
+ 		/* Release the thread ref returned by cloneproc */
+ 		if (imgp->ip_new_thread) {
+ 			/* wake up the new exec thread */
+ 			task_clear_return_wait(get_threadtask(imgp->ip_new_thread), TCRW_CLEAR_FINAL_WAIT);
++			if (g0345d_outer_pid1) {
++				g0345d_userland_stage(0xc4U, (uint64_t)(1U));
++			}
+ 			thread_deallocate(imgp->ip_new_thread);
+ 			imgp->ip_new_thread = NULL;
+ 		}
+ 	}
+@@ -5417,8 +5468,11 @@
+ 	if (should_release_proc_ref) {
+ 		proc_rele(p);
+ 	}
+ 
++	if (g0345d_outer_pid1) {
++		g0345d_userland_stage(0xc5U, (uint64_t)(error));
++	}
+ 	uthread_set_exec_data(current_uthread(), NULL);
+ 	kfree_type(typeof(*__execve_data), __execve_data);
+ 
+ 	if (inherit != NULL) {
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -77,8 +77,9 @@
+ 
+ 
+ #include <sys/param.h>
+ #include <sys/systm.h>
++extern void g0345d_userland_stage(unsigned int, uint64_t);
+ #include <sys/kernel.h>
+ #include <sys/proc_internal.h>
+ #include <sys/acct.h>
+ #include <sys/wait.h>
+@@ -833,8 +834,12 @@
+ proc_t
+ proc_refdrain_will_exec(proc_t p)
+ {
+ 	const proc_ref_bits_t will_exec_mask = P_REF_WILL_EXEC | P_REF_DRAINING;
++	const boolean_t g0345d_refdrain_pid1 = (p->p_pid == 1);
++	if (g0345d_refdrain_pid1) {
++		g0345d_userland_stage(0xd0U, (uint64_t)((p == initproc ? 1U : 0U)));
++	}
+ 
+ 	/*
+ 	 * All the calls to proc_ref will wait
+ 	 * for the flag to get cleared before returning a ref.
+@@ -871,15 +876,21 @@
+ 			if (n_ref & P_REF_IN_EXEC) {
+ 				break;
+ 			}
+ 
+-			proc_ref_wait(p, &p->p_refcount, P_REF_DRAINING, false);
++					if (g0345d_refdrain_pid1) {
++				g0345d_userland_stage(0xd1U, (uint64_t)((n_ref >> P_REF_BITS)));
++			}
++	proc_ref_wait(p, &p->p_refcount, P_REF_DRAINING, false);
+ 		}
+ 	}
+ 
+ 	/* Return a ref to the caller */
+ 	os_ref_retain_mask(&p->p_refcount, P_REF_BITS, NULL);
+ 	record_procref(p, 1);
++	if (g0345d_refdrain_pid1) {
++		g0345d_userland_stage(0xd2U, (uint64_t)(1U));
++	}
+ 
+ 	return p;
+ }
+ 
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V61", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V62", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V61 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V62 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

@@ -1,0 +1,411 @@
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -40,6 +40,10 @@
+ extern int32_t dtrace_systrace_syscall(struct proc *, void *, int *);
+ extern void dtrace_systrace_syscall_return(unsigned short, int, int *);
+ #endif  /* CONFIG_DTRACE */
++
++#if defined(__arm64__) && defined(MSM8996)
++extern void g0345d_progress_bsd(arm_saved_state_t *, uint64_t, int, uint32_t);
++#endif
+ 
+ extern void
+ unix_syscall(struct arm_saved_state * regs, thread_t thread_act, struct proc * proc);
+@@ -101,6 +105,9 @@
+ 	uthread_reset_proc_refcount(uthread);
+ 
+ 	code = arm_get_syscall_number(state);
++#if defined(__arm64__) && defined(MSM8996)
++	g0345d_progress_bsd(state, code, 0, 0U);
++#endif
+ 
+ #define unix_syscall_kprintf(x...)      /* kprintf("unix_syscall: " x) */
+ 
+@@ -489,6 +496,9 @@
+ 		arm_prepare_u32_syscall_return(callp, state, uthread, error);
+ 	} else {
+ 		arm_prepare_u64_syscall_return(callp, state, uthread, error);
++#if defined(__arm64__) && defined(MSM8996)
++		g0345d_progress_bsd(state, uthread->syscall_code, error, 1U);
++#endif
+ 	}
+ }
+ 
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1832,9 +1832,20 @@
+ 	}
+ }
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern void g0345d_progress_terminal(uint32_t, uint64_t, uint64_t, uint64_t);
++#endif
++
+ void
+ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ {
++#if defined(__arm64__) && defined(MSM8996)
++	if (p == initproc) {
++		g0345d_progress_terminal(1U, (uint32_t)rv,
++		    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0,
++		    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
++	}
++#endif
+ 	mach_exception_data_type_t code = 0, subcode = 0;
+ 	exception_type_t etype;
+ 
+--- /dev/null
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -0,0 +1,211 @@
++/* V103 bounded, read-only native-path observer. Included only by sleh.c.
++ * Caller-visible state is never modified; no allocation or waiting locks.
++ * Ring sequence/pair keys are values, never saved-state pointer identities.
++ * Display: <=2Hz except initial VM starts/errors; <=256 ordinary frames total.
++ * Exit/panic use disjoint sticky cells even if the ordinary lock is busy.
++ */
++static boolean_t g0345d_progress_active(void);
++static boolean_t g0345d_progress_return(arm_saved_state_t *, uint32_t);
++static void g0345d_progress_sync(arm_saved_state_t *, uint32_t, uint64_t);
++static uint64_t g0345d_progress_vm_begin(arm_saved_state_t *, uint32_t, uint64_t);
++static void g0345d_progress_vm_end(uint64_t, uint32_t);
++static void g0345d_progress_irq_done(uint64_t);
++void g0345d_progress_bsd(arm_saved_state_t *, uint64_t, int, uint32_t);
++void g0345d_progress_terminal(uint32_t, uint64_t, uint64_t, uint64_t);
++
++#define G103_RING 32U
++#define G103_FRAMES 256U
++struct g103_record {
++    uint64_t seq, pair, pc, lr, esr, far, value, thread;
++    uint32_t kind;
++};
++static struct {
++    uint32_t active, busy, dropped, panic_claim, exit_claim, frames;
++    uint64_t seq, ticks, period, entry, user_pc, user_lr, thread;
++    uint64_t ec, esr, far, sync_n, vm_begin, vm_done, vm_token, vm_pair;
++    uint64_t vm_pc, vm_rc, svc_nr, bsd_nr, bsd_err, bsd_x0;
++    uint64_t ret_pc, ret_n, irq_n, iar, stage;
++    uint64_t svc_seq, svc_x0, svc_ret_pc;
++    uint32_t svc_pending;
++    struct g103_record ring[G103_RING];
++} g103;
++
++static boolean_t
++g0345d_progress_active(void)
++{
++    return os_atomic_load(&g103.active, acquire) != 0U;
++}
++static boolean_t
++g103_target(arm_saved_state_t *s)
++{
++    return s != NULL && is_saved_state64(s) &&
++           PSR64_IS_USER64(get_saved_state_cpsr(s)) &&
++           g0345d_trace_is_exec_target() && g0345d_trace_is_pid1();
++}
++static boolean_t
++g103_lock(void)
++{
++    if (os_atomic_cmpxchg(&g103.busy, 0U, 1U, acquire)) { return TRUE; }
++    os_atomic_inc(&g103.dropped, relaxed);
++    return FALSE;
++}
++static void
++g103_unlock(void)
++{
++    os_atomic_store(&g103.busy, 0U, release);
++}
++static uint64_t
++g103_record(uint32_t kind, arm_saved_state_t *s, uint64_t pair, uint64_t value)
++{
++    if (g103.seq == ~0ULL) { os_atomic_inc(&g103.dropped, relaxed); return 0; }
++    uint64_t seq = ++g103.seq;
++    struct g103_record *r = &g103.ring[(seq - 1U) & (G103_RING - 1U)];
++    r->seq = seq; r->pair = pair; r->kind = kind; r->value = value;
++    r->pc = s ? get_saved_state_pc(s) : 0;
++    r->lr = s ? get_saved_state_lr(s) : 0;
++    r->esr = s ? get_saved_state_esr(s) : 0;
++    r->far = s ? get_saved_state_far(s) : 0;
++    r->thread = (uint64_t)(uintptr_t)current_thread();
++    return seq;
++}
++static void
++g103_render(uint32_t force)
++{
++    if (os_atomic_load(&g103.panic_claim, acquire) || g103.frames >= G103_FRAMES) { return; }
++    uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
++    if (!force && now - g103.ticks < g103.period) { return; }
++    g103.ticks = now; g103.frames++;
++    /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
++    g0345d_gic_value("V103 PROGRESS", 103, 0);
++    g0345d_gic_value("SEQ", g103.seq, 1);
++    g0345d_gic_value("USER PC", g103.user_pc, 2);
++    g0345d_gic_value("USER LR", g103.user_lr, 3);
++    g0345d_gic_value("USER THREAD", g103.thread, 4);
++    g0345d_gic_value("SYNC EC", g103.ec, 5);
++    g0345d_gic_value("SYNC ESR", g103.esr, 6);
++    g0345d_gic_value("SYNC FAR", g103.far, 7);
++    g0345d_gic_value("VM BEGIN", g103.vm_begin, 8);
++    g0345d_gic_value("VM DONE", g103.vm_done, 9);
++    g0345d_gic_value("VM TOKEN", g103.vm_token, 10);
++    g0345d_gic_value("VM PC", g103.vm_pc, 11);
++    g0345d_gic_value("VM RC", g103.vm_rc, 12);
++    g0345d_gic_value("VM PAIR", g103.vm_pair, 13);
++    g0345d_gic_value("SVC NR", g103.svc_nr, 14);
++    g0345d_gic_value("BSD NR", g103.bsd_nr, 15);
++    g0345d_gic_value("BSD ERR", g103.bsd_err, 16);
++    g0345d_gic_value("BSD X0", g103.bsd_x0, 17);
++    g0345d_gic_value("SVC RET X0", g103.svc_x0, 18);
++    g0345d_gic_value("RET N", g103.ret_n, 19);
++    g0345d_gic_value("IRQ N", g103.irq_n, 26);
++    g0345d_gic_value("IRQ IAR", g103.iar, 27);
++    g0345d_gic_value("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
++    g0345d_gic_value("DRAW OF 100", g103.frames, 36);
++    g0345d_gic_value("STAGE", g103.stage, 37);
++    g0345d_gic_value("SYNC N", g103.sync_n, 38);
++    g0345d_gic_value("ENTRY PC", g103.entry, 39);
++}
++static boolean_t
++g0345d_progress_return(arm_saved_state_t *s, uint32_t late)
++{
++    if (!g103_target(s)) { return g0345d_progress_active(); }
++    if (!g103_lock()) { return TRUE; }
++    if (!g0345d_progress_active()) {
++        g103.entry = get_saved_state_pc(s);
++        uint64_t freq = __builtin_arm_rsr64("CNTFRQ_EL0");
++        g103.period = freq >= 2 ? freq / 2 : 1000000ULL;
++        g103.vm_rc = g103.svc_nr = g103.svc_x0 = g103.bsd_nr = g103.bsd_err = ~0ULL;
++        for (unsigned i = 28; i <= 34; i++) {
++            static const char * const labels[] = {"TERM KIND", "TERM VALUE", "TERM AUX", "TERM DETAIL", "EXIT RV", "EXIT NS", "EXIT CODE"};
++            g0345d_gic_value(labels[i-28], 0, i);
++        }
++        g103.user_pc = get_saved_state_pc(s); g103.user_lr = get_saved_state_lr(s);
++        g103.thread = (uint64_t)(uintptr_t)current_thread(); g103.stage = 1;
++        os_atomic_store(&g103.active, 1U, release);
++        g103_render(1);
++    }
++    if (late) {
++        g103.ret_n++; g103.ret_pc = get_saved_state_pc(s);
++        if (g103.svc_pending) {
++            g103.svc_x0 = get_saved_state_reg(s, 0); g103.svc_ret_pc = g103.ret_pc;
++            (void)g103_record(7, s, g103.svc_seq, g103.svc_x0);
++            g103.svc_pending = 0;
++        }
++    }
++    g103.user_pc = get_saved_state_pc(s); g103.user_lr = get_saved_state_lr(s);
++    /* Return observations do not replace the last native operation's stage. */
++    g103_render(0); g103_unlock(); return TRUE;
++}
++static void
++g0345d_progress_sync(arm_saved_state_t *s, uint32_t esr, uint64_t far)
++{
++    if (!g0345d_progress_active() || !g103_target(s) || !g103_lock()) { return; }
++    g103.sync_n++; g103.ec = ESR_EC(esr); g103.esr = esr; g103.far = far;
++    g103.user_pc = get_saved_state_pc(s); g103.user_lr = get_saved_state_lr(s);
++    g103.stage = 2;
++    if (ESR_EC(esr) == ESR_EC_SVC_64) {
++        g103.svc_nr = (uint64_t)(int64_t)get_saved_state_svc_number(s); g103.stage = 5;
++    }
++    uint64_t seq = g103_record(2, s, 0, esr);
++    if (ESR_EC(esr) == ESR_EC_SVC_64) {
++        g103.svc_seq = seq; g103.svc_pending = 1; g103.svc_x0 = ~0ULL;
++    }
++    g103_render(0); g103_unlock();
++}
++static uint64_t
++g0345d_progress_vm_begin(arm_saved_state_t *s, uint32_t esr, uint64_t far)
++{
++    if (!g0345d_progress_active() || !g103_target(s) || !g103_lock()) { return 0; }
++    g103.vm_begin++; g103.vm_pc = get_saved_state_pc(s); g103.vm_rc = ~0ULL;
++    g103.esr = esr; g103.far = far; g103.ec = ESR_EC(esr); g103.stage = 3;
++    uint64_t token = g103_record(3, s, 0, far); g103.vm_token = token;
++    g103_render(g103.vm_begin <= 16); g103_unlock(); return token;
++}
++static void
++g0345d_progress_vm_end(uint64_t token, uint32_t result)
++{
++    if (token == 0 || !g0345d_progress_active() || !g103_lock()) { return; }
++    g103.vm_done++; g103.vm_pair = token;
++    if (g103.vm_token == token) { g103.vm_rc = result; }
++    g103.stage = 4; (void)g103_record(4, NULL, token, result);
++    g103_render(result != KERN_SUCCESS && result != KERN_ABORTED); g103_unlock();
++}
++void
++g0345d_progress_bsd(arm_saved_state_t *s, uint64_t nr, int error, uint32_t returned)
++{
++    if (!g0345d_progress_active() || !g103_target(s) || !g103_lock()) { return; }
++    g103.bsd_nr = nr; g103.bsd_err = returned ? (uint64_t)(int64_t)error : ~0ULL;
++    g103.bsd_x0 = returned ? get_saved_state_reg(s, 0) : ~0ULL;
++    g103.stage = returned ? 6 : 5;
++    (void)g103_record(returned ? 6 : 5, s, 0, g103.bsd_err);
++    g103_render(returned && error != 0); g103_unlock();
++}
++static void
++g0345d_progress_irq_done(uint64_t iar)
++{
++    if (!g0345d_progress_active() || !g103_lock()) { return; }
++    /* No ESR/FAR reads for IRQ. Heartbeat can sample a kernel-side VM wait. */
++    g103.irq_n++; g103.iar = iar; g103_render(0); g103_unlock();
++}
++void
++g0345d_progress_terminal(uint32_t kind, uint64_t value, uint64_t aux, uint64_t detail)
++{
++    if (!g0345d_progress_active()) { return; }
++    if (kind == 2) {
++        if (!os_atomic_cmpxchg(&g103.panic_claim, 0U, 1U, acquire)) { return; }
++    } else if (kind == 1) {
++        if (!os_atomic_cmpxchg(&g103.exit_claim, 0U, 1U, acquire)) { return; }
++        g0345d_gic_value("EXIT RV", value, 32);
++        g0345d_gic_value("EXIT NS", aux, 33);
++        g0345d_gic_value("EXIT CODE", detail, 34);
++        /* EXIT RV bit63 marks this record valid, including status zero.
++         * Exit writes only its own cells: a concurrent panic cannot be erased. */
++        g0345d_gic_value("EXIT RV VALID", (1ULL << 63) | (value & 0xffffffffULL), 32);
++        return;
++    } else { return; }
++    /* Never take the ordinary lock, query PID, dereference format strings,
++     * change interrupts, acknowledge IRQs or allocate on this terminal path. */
++    g0345d_gic_value("TERM VALUE", value, 29);
++    g0345d_gic_value("TERM AUX", aux, 30);
++    g0345d_gic_value("TERM DETAIL", detail, 31);
++    g0345d_gic_value("TERM KIND", kind, 28);
++}
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -174,6 +174,8 @@
+ 	return get_bsdtask_info(task) != NULL && pid_from_task(task) == 1;
+ }
+ 
++#include "g0345d_progress_v103.h"
++
+ void g0345d_user_boundary(unsigned int stage, uint64_t value);
+ __attribute__((noinline)) void
+ g0345d_user_boundary(unsigned int stage, uint64_t value)
+@@ -199,6 +201,7 @@
+ __attribute__((noinline)) void
+ g0345d_return_to_user_probe(arm_saved_state_t *state)
+ {
++	if (g0345d_progress_return(state, 0U)) { return; }
+ 	if (g0345d_after_late_active()) { g0345d_after_late_return(state, 0U); return; }
+ 	g0345d_post_fault_return_probe(state);
+ 	if (os_atomic_load(&g0345d_return_seen, relaxed) ||
+@@ -223,6 +226,7 @@
+ __attribute__((noinline)) static void
+ g0345d_first_user_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
++	if (g0345d_progress_active()) { return; }
+ 	if (g0345d_after_late_active()) { return; }
+ 	if (os_atomic_load(&g0345d_sync_seen, relaxed) ||
+ 	    !g0345d_trace_is_exec_target() ||
+@@ -244,6 +248,7 @@
+ __attribute__((noinline)) static void
+ g0345d_user_fault_stage(unsigned int stage, uint64_t value)
+ {
++	if (g0345d_progress_active()) { return; }
+ 	if (g0345d_after_late_active()) { return; }
+ 	if (stage < 0x107U || stage > 0x10cU ||
+ 	    !g0345d_trace_is_exec_target() || !g0345d_trace_is_pid1() ||
+@@ -262,6 +267,7 @@
+ __attribute__((noinline)) static boolean_t
+ g0345d_begin_user_fault_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
++	if (g0345d_progress_active()) { return FALSE; }
+ 	if (g0345d_after_late_active()) { return FALSE; }
+ 	if ((ESR_EC(esr) != ESR_EC_IABORT_EL0 && ESR_EC(esr) != ESR_EC_DABORT_EL0) || !g0345d_trace_is_exec_target() ||
+ 	    state == NULL || !is_saved_state64(state) ||
+@@ -307,6 +313,7 @@
+ __attribute__((noinline)) static void
+ g0345d_post_fault_sync_probe(arm_saved_state_t *state, uint32_t esr, vm_offset_t far)
+ {
++	if (g0345d_progress_active()) { return; }
+ 	if (g0345d_after_late_active()) { return; }
+ 	if (!g0345d_post_fault_context(state)) {
+ 		return;
+@@ -336,7 +343,8 @@
+ /* V78: return an address only after both late draws have returned. */
+ uint64_t g0345d_return_marker_address(void); uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state); static uint32_t g0345d_late_drawn_fault;
+ __attribute__((noinline)) uint64_t g0345d_late_return_to_user_probe(arm_saved_state_t *state)
+-{/*V85_BEGIN*/ g0345d_irq_probe_return(state, 1U);/*V85_END*/
++{
++	if (g0345d_progress_return(state, 1U)) { return 0; }/*V85_BEGIN*/ g0345d_irq_probe_return(state, 1U);/*V85_END*/
+ 	if (g0345d_after_late_active()) { g0345d_after_late_return(state, 1U); return 0; }
+ 	if (!g0345d_post_fault_context(state) || !g0345d_claim_fault_draw(&g0345d_late_drawn_fault)) { return 0; }
+ 	g0345d_gic_value("LATE PC", get_saved_state_pc(state), 38);
+@@ -843,6 +851,7 @@
+ #endif
+ 	bool is_user = PSR64_IS_USER(get_saved_state_cpsr(state));
+ 	if (is_user) {
++		g0345d_progress_sync(state, esr, far);
+ 		g0345d_first_user_sync_probe(state, esr, far);
+ 		g0345d_post_fault_sync_probe(state, esr, far);
+ 	}
+@@ -1589,6 +1598,8 @@
+ 		panic_with_thread_kernel_state("Apparently on interrupt stack when taking user abort!\n", state);
+ 	}
+ 
++	uint64_t g103_token = is_vm_fault(fault_code) ?
++	    g0345d_progress_vm_begin(state, esr, fault_addr) : 0;
+ 	/* Observe only this invocation; never modify the fault or VM result. */
+ 	boolean_t g0345d_fault_probe = g0345d_begin_user_fault_probe(state, esr, fault_addr);
+ 
+@@ -1631,6 +1642,7 @@
+ 				}
+ 			}
+ 		}
++		g0345d_progress_vm_end(g103_token, (uint32_t)result);
+ 		if (thread->t_rr_state.trr_fault_state != TRR_FAULT_NONE) {
+ 			thread_reset_pcs_done_faulting(thread);
+ 		}
+@@ -2101,7 +2113,7 @@
+ /*V87_BEGIN*/		g0345d_irq_window_end(irq_window);/*V87_END*/		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_end(0xf0U); } /*V85_END*/return;
+ 	}
+ 	static unsigned int first_irq, first_timer;
+-	if (!first_irq) {
++	if (!first_irq && !g0345d_progress_active()) {
+ 		first_irq = 1;
+ 		g0345d_gic_value("FIRST IAR1", iar, 26);
+ 		g0345d_trace("V35 first Group1 IRQ");
+@@ -2132,11 +2144,12 @@
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 	__builtin_arm_isb(ISB_SY);/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x30U); }/*V85_END*/
+-	if (intid == 27U && !first_timer) {
++	if (intid == 27U && !first_timer && !g0345d_progress_active()) {
+ 		first_timer = 1;
+ 		g0345d_gic_value("TIMER EOI DONE", 1, 27);
+ 		g0345d_trace("V35 timer IRQ EOI returned");
+ 	}
++	g0345d_progress_irq_done(iar);
+ 	entropy_collect();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x40U); }/*V85_END*/
+ 	sleh_interrupt_handler_epilogue();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x50U); }/*V85_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_end(0x60U); }/*V85_END*//*V87_BEGIN*/ g0345d_irq_window_end(irq_window);/*V87_END*/
+ #if MACH_ASSERT
+@@ -2413,6 +2426,7 @@
+ __attribute__((noinline)) void
+ g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler)
+ {
++	if (g0345d_progress_active()) { return; }
+ 	g0345d_after_late_entry(state, handler);
+ 	if (os_atomic_load(&g0345d_after_sp_armed, acquire) !=
+ 	    (uint64_t)(uintptr_t)&g0345d_after_sp_armed ||
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1061,6 +1061,10 @@
+ }
+ #endif /* defined (__x86_64__) */
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern void g0345d_progress_terminal(uint32_t, uint64_t, uint64_t, uint64_t);
++#endif
++
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wmissing-noreturn"
+ void
+@@ -1068,6 +1072,10 @@
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller)
+ {
+ #pragma clang diagnostic pop
++#if defined(__arm64__) && defined(MSM8996)
++	g0345d_progress_terminal(2U, (uint64_t)panic_caller,
++	    (uint64_t)(uintptr_t)panic_format_str, reason);
++#endif
+ 
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+ 	read_lbr();

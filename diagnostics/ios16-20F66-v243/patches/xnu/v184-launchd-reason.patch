@@ -1,0 +1,111 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1814,7 +1814,25 @@
+ static void
+ g166_dyld_report(os_reason_t reason)
+ {
+-    if (!reason || reason->osr_namespace != OS_REASON_DYLD) return;
++    if (!reason) return;
++    if (reason->osr_namespace != OS_REASON_DYLD) {
++        extern volatile uint64_t g184_open_fail;
++        extern char g184_open_path[128];
++        g0345d_gic_value("V184 EXIT NS", reason->osr_namespace, 0);
++        g0345d_gic_value("EXIT CODE", reason->osr_code, 1);
++        g0345d_gic_value("OPEN FAIL", __atomic_load_n(&g184_open_fail, __ATOMIC_ACQUIRE), 2);
++        g0345d_batch_cell("LAST FAIL OPEN:", 3);
++        g166_text(g184_open_path[0] ? g184_open_path : "(none)",
++                  g184_open_path[0] ? strnlen(g184_open_path, sizeof(g184_open_path)) : 6, 4, 4);
++        g0345d_batch_cell("LAUNCHD EXIT DESC:", 8);
++        g0345d_batch_cell("", 9);
++        const char *desc_str = exit_reason_get_string_desc(reason);
++        if (!desc_str || !desc_str[0]) {
++            desc_str = "(no exit_reason_desc)";
++        }
++        g166_text(desc_str, strnlen(desc_str, 330), 10, 10);
++        return;
++    }
+     extern void g168_display(void);
+     g168_display();
+     g0345d_gic_value("DYLD CODE",reason->osr_code,37);
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -5067,20 +5067,53 @@
+ 	return open_nocancel(p, (struct open_nocancel_args *)uap, retval);
+ }
+ 
++#if defined(__arm64__) && defined(MSM8996)
++volatile uint64_t g184_open_fail = 0;
++char g184_open_path[128] = {0};
++static volatile uint32_t g184_open_fail_cnt = 0;
++
++static void
++g184_note_open_fail(proc_t p, user_addr_t upath, int flags, int err)
++{
++	if (err == 0 || p == NULL || proc_pid(p) != 1) {
++		return;
++	}
++	char tmp[128];
++	size_t done = 0;
++	bzero(tmp, sizeof(tmp));
++	if (copyinstr(upath, tmp, sizeof(tmp) - 1, &done) != 0) {
++		strlcpy(tmp, "(copyinstr err)", sizeof(tmp));
++	}
++	uint32_t n = __atomic_add_fetch(&g184_open_fail_cnt, 1U, __ATOMIC_RELAXED);
++	memcpy(g184_open_path, tmp, sizeof(g184_open_path));
++	__atomic_store_n(&g184_open_fail,
++	    ((uint64_t)n << 32) | ((((uint64_t)(uint32_t)flags) & 0xffffULL) << 16) | (((uint64_t)(uint32_t)err) & 0xffffULL),
++	    __ATOMIC_RELEASE);
++}
++#endif
++
+ int
+ open_nocancel(__unused proc_t p, struct open_nocancel_args *uap,
+     int32_t *retval)
+ {
+-	return openat_internal(vfs_context_current(), uap->path, uap->flags,
+-	           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);
++	int err = openat_internal(vfs_context_current(), uap->path, uap->flags,
++	              uap->mode, AT_FDCWD, UIO_USERSPACE, retval);
++#if defined(__arm64__) && defined(MSM8996)
++	g184_note_open_fail(p, uap->path, uap->flags, err);
++#endif
++	return err;
+ }
+ 
+ int
+ openat_nocancel(__unused proc_t p, struct openat_nocancel_args *uap,
+     int32_t *retval)
+ {
+-	return openat_internal(vfs_context_current(), uap->path, uap->flags,
+-	           uap->mode, uap->fd, UIO_USERSPACE, retval);
++	int err = openat_internal(vfs_context_current(), uap->path, uap->flags,
++	              uap->mode, uap->fd, UIO_USERSPACE, retval);
++#if defined(__arm64__) && defined(MSM8996)
++	g184_note_open_fail(p, uap->path, uap->flags, err);
++#endif
++	return err;
+ }
+ 
+ int
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -99,7 +99,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V183 FSID", 183, 0);
++    g104_progress_cell("V184 REASON", 184, 0);
+     g104_progress_cell("SEQ", g103.seq, 1);
+     g104_progress_cell("USER PC", g103.user_pc, 2);
+     g104_progress_cell("USER LR", g103.user_lr, 3);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V183 FSID", 0);
++		g0345d_batch_cell("G0345D XNU V184 REASON", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

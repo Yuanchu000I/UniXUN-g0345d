@@ -1,0 +1,323 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -191,6 +191,271 @@
+ 	gRootNub->configureDefaults();
+ }
+ 
++
++#if defined(__arm64__) && defined(MSM8996)
++#include <libkern/crypto/aes.h>
++#include <IOKit/IOMemoryDescriptor.h>
++
++extern "C" {
++volatile uint64_t g180_aes_state = 0;
++}
++
++static inline void
++g180_aes_note(uint32_t calls, uint16_t reg_step, uint16_t rc)
++{
++	uint64_t v = ((uint64_t)calls << 32) | ((uint64_t)reg_step << 16) | (uint64_t)rc;
++	__atomic_store_n(&g180_aes_state, v, __ATOMIC_RELEASE);
++}
++
++class G0345dSoftAESMetaClass : public OSMetaClass {
++public:
++	static void *operator new(size_t, void *p) { return p; }
++	static void operator delete(void *, void *) {}
++	static void operator delete(void *, size_t) {}
++	G0345dSoftAESMetaClass(const OSMetaClass *superMeta)
++	    : OSMetaClass("G0345dSoftAES", superMeta, 0x120) {}
++	OSObject *alloc() const override;
++	void noteConstructed() const { instanceConstructed(); }
++};
++
++class G0345dSoftAES : public IOService {
++public:
++	static const G0345dSoftAESMetaClass *sMeta;
++	G0345dSoftAES() : IOService() {
++		if (sMeta != NULL) {
++			sMeta->noteConstructed();
++		}
++	}
++	const OSMetaClass *getMetaClass() const override { return sMeta; }
++	void free() override { IOService::free(); }
++	/* Match IOCryptoAcceleratorFamily IOAESAccelerator vtable layout after IOService (slots 0..167):
++	 *   slot 168 (+1344), slot 169 (+1352), slot 170 (+1360) = performAES.
++	 */
++	virtual IOReturn vslot168_unsupported(void) { return kIOReturnUnsupported; }
++	virtual IOReturn vslot169_unsupported(void) { return kIOReturnUnsupported; }
++	virtual IOReturn performAES(
++	    IOMemoryDescriptor *plainText,
++	    IOMemoryDescriptor *cipherText,
++	    IOByteCount         length,
++	    void               *iv,
++	    uint32_t            operation,
++	    void               *keyInfo,
++	    void               *completion,
++	    void               *arg8,
++	    void               *arg9,
++	    void               *arg10);
++private:
++	uint32_t _calls = 0;
++};
++
++const G0345dSoftAESMetaClass *G0345dSoftAES::sMeta = NULL;
++alignas(G0345dSoftAESMetaClass) static unsigned char g0345d_aes_meta_buf[sizeof(G0345dSoftAESMetaClass)];
++
++OSObject *
++G0345dSoftAESMetaClass::alloc() const
++{
++	G0345dSoftAES *obj = new G0345dSoftAES;
++	if (obj != NULL) {
++		obj->init();
++	}
++	return obj;
++}
++
++static void
++g0345d_derive_selector_key(uint32_t selector, uint32_t keyBits, uint8_t outKey[32])
++{
++	/* Deterministic per-selector AES-256 KDF using XNU's corecrypto AES. */
++	static const uint8_t master[32] = {
++		0x47, 0x30, 0x33, 0x34, 0x35, 0x44, 0x2d, 0x49,
++		0x4f, 0x41, 0x45, 0x53, 0x2d, 0x4b, 0x44, 0x46,
++		0x91, 0x5a, 0xc3, 0x28, 0x7e, 0x04, 0xd6, 0x1b,
++		0x3f, 0x82, 0xa9, 0x4c, 0x60, 0xe7, 0x15, 0xb8
++	};
++	aes_encrypt_ctx kctx;
++	uint8_t blk0[16] = { 'G','3','4','5','D','K','E','Y', 0,0,0,0, 0,0,0,0 };
++	uint8_t blk1[16] = { 'G','3','4','5','D','K','E','Y', 1,0,0,0, 0,0,0,0 };
++	memcpy(blk0 + 8, &selector, sizeof(selector));
++	memcpy(blk0 + 12, &keyBits, sizeof(keyBits));
++	memcpy(blk1 + 8, &selector, sizeof(selector));
++	memcpy(blk1 + 12, &keyBits, sizeof(keyBits));
++	aes_encrypt_key256(master, &kctx);
++	aes_encrypt(blk0, outKey, &kctx);
++	aes_encrypt(blk1, outKey + 16, &kctx);
++}
++
++IOReturn
++G0345dSoftAES::performAES(
++    IOMemoryDescriptor *plainText,
++    IOMemoryDescriptor *cipherText,
++    IOByteCount         length,
++    void               *iv,
++    uint32_t            operation,
++    void               *keyInfo,
++    void               *completion,
++    void               *arg8,
++    void               *arg9,
++    void               *arg10)
++{
++	(void)completion;
++	(void)arg8;
++	(void)arg9;
++	(void)arg10;
++	uint32_t call_id = __atomic_add_fetch(&_calls, 1U, __ATOMIC_RELAXED);
++	if (plainText == NULL || cipherText == NULL || iv == NULL || keyInfo == NULL ||
++	    length == 0 || length > 0x80000 || (length & 0xFU) != 0) {
++		g180_aes_note(call_id, 0x20U, 0x02c2U);
++		return kIOReturnBadArgument;
++	}
++	if (operation > 1U) {
++		g180_aes_note(call_id, 0x21U, 0x02c7U);
++		return kIOReturnUnsupported;
++	}
++	const uint8_t *ki = (const uint8_t *)keyInfo;
++	uint32_t keyBits = 0;
++	uint32_t keySelector = 0;
++	memcpy(&keyBits, ki + 0, sizeof(keyBits));
++	memcpy(&keySelector, ki + 36, sizeof(keySelector));
++	if (keyBits != 128U && keyBits != 192U && keyBits != 256U) {
++		g180_aes_note(call_id, 0x22U, 0x02c2U);
++		return kIOReturnBadArgument;
++	}
++	uint8_t keyBytes[32];
++	bzero(keyBytes, sizeof(keyBytes));
++	if (keySelector == 0U) {
++		memcpy(keyBytes, ki + 4, keyBits / 8U);
++	} else {
++		g0345d_derive_selector_key(keySelector, keyBits, keyBytes);
++	}
++
++	uint8_t cur_iv[16];
++	memcpy(cur_iv, iv, 16);
++	uint8_t in_buf[256];
++	uint8_t out_buf[256];
++
++	if (operation == 0U) {
++		aes_encrypt_ctx ectx;
++		if (aes_encrypt_key(keyBytes, (int)(keyBits / 8U), &ectx) != aes_good) {
++			g180_aes_note(call_id, 0x23U, 0x02bcU);
++			return kIOReturnError;
++		}
++		for (IOByteCount off = 0; off < length; ) {
++			IOByteCount chunk = length - off;
++			if (chunk > sizeof(in_buf)) {
++				chunk = sizeof(in_buf);
++			}
++			if (plainText->readBytes(off, in_buf, chunk) != chunk) {
++				g180_aes_note(call_id, 0x24U, 0x02bcU);
++				return kIOReturnError;
++			}
++			if (aes_encrypt_cbc(in_buf, cur_iv, (unsigned int)(chunk / 16U), out_buf, &ectx) != aes_good) {
++				g180_aes_note(call_id, 0x25U, 0x02bcU);
++				return kIOReturnError;
++			}
++			memcpy(cur_iv, out_buf + chunk - 16U, 16U);
++			if (cipherText->writeBytes(off, out_buf, chunk) != chunk) {
++				g180_aes_note(call_id, 0x26U, 0x02bcU);
++				return kIOReturnError;
++			}
++			off += chunk;
++		}
++	} else {
++		aes_decrypt_ctx dctx;
++		if (aes_decrypt_key(keyBytes, (int)(keyBits / 8U), &dctx) != aes_good) {
++			g180_aes_note(call_id, 0x27U, 0x02bcU);
++			return kIOReturnError;
++		}
++		for (IOByteCount off = 0; off < length; ) {
++			IOByteCount chunk = length - off;
++			if (chunk > sizeof(in_buf)) {
++				chunk = sizeof(in_buf);
++			}
++			if (plainText->readBytes(off, in_buf, chunk) != chunk) {
++				g180_aes_note(call_id, 0x28U, 0x02bcU);
++				return kIOReturnError;
++			}
++			uint8_t next_iv[16];
++			memcpy(next_iv, in_buf + chunk - 16U, 16U);
++			if (aes_decrypt_cbc(in_buf, cur_iv, (unsigned int)(chunk / 16U), out_buf, &dctx) != aes_good) {
++				g180_aes_note(call_id, 0x29U, 0x02bcU);
++				return kIOReturnError;
++			}
++			memcpy(cur_iv, next_iv, 16U);
++			if (cipherText->writeBytes(off, out_buf, chunk) != chunk) {
++				g180_aes_note(call_id, 0x2aU, 0x02bcU);
++				return kIOReturnError;
++			}
++			off += chunk;
++		}
++	}
++
++	g180_aes_note(call_id, 0x30U, (uint16_t)(keySelector & 0xffffU));
++	return kIOReturnSuccess;
++}
++
++static void
++g0345d_register_soft_aes(IOService *provider)
++{
++	g180_aes_note(0U, 0x01U, 0U);
++	const OSSymbol *aesSym = OSSymbol::withCStringNoCopy("IOAESAccelerator");
++	if (aesSym == NULL) {
++		g180_aes_note(0U, 0x02U, 1U);
++		return;
++	}
++	const OSMetaClass *aesMeta = OSMetaClass::getMetaClassWithName(aesSym);
++	if (aesMeta == NULL) {
++		g180_aes_note(0U, 0x03U, 0U);
++		OSReturn lrc = OSKext::loadKextWithIdentifier(
++		    "com.apple.iokit.IOCryptoAcceleratorFamily", false);
++		aesMeta = OSMetaClass::getMetaClassWithName(aesSym);
++		if (aesMeta == NULL) {
++			g180_aes_note(0U, 0x04U, (uint16_t)(lrc & 0xffffU));
++			aesSym->release();
++			return;
++		}
++	}
++	aesSym->release();
++	g180_aes_note(0U, 0x05U, 0U);
++
++	void *loadHandle = OSMetaClass::preModLoad("__kernel__");
++	if (loadHandle == NULL) {
++		g180_aes_note(0U, 0x06U, 1U);
++		return;
++	}
++	G0345dSoftAESMetaClass *mc = new (g0345d_aes_meta_buf) G0345dSoftAESMetaClass(aesMeta);
++	G0345dSoftAES::sMeta = mc;
++	OSReturn regRc = OSMetaClass::postModLoad(loadHandle);
++	if (regRc != kOSReturnSuccess) {
++		g180_aes_note(0U, 0x07U, (uint16_t)(regRc & 0xffffU));
++		return;
++	}
++	g180_aes_note(0U, 0x08U, 0U);
++
++	G0345dSoftAES *aes = new G0345dSoftAES;
++	if (aes == NULL || !aes->init(NULL)) {
++		if (aes != NULL) {
++			aes->release();
++		}
++		g180_aes_note(0U, 0x09U, 1U);
++		return;
++	}
++	aes->setName("G0345dSoftAES");
++	aes->setProperty("IOClass", "G0345dSoftAES");
++	if (provider != NULL && !aes->attach(provider)) {
++		aes->release();
++		g180_aes_note(0U, 0x0aU, 1U);
++		return;
++	}
++	if (!aes->start(provider)) {
++		aes->detach(provider);
++		aes->release();
++		g180_aes_note(0U, 0x0bU, 1U);
++		return;
++	}
++	aes->registerService();
++	g180_aes_note(0U, 0x10U, 0U);
++}
++#endif
++
+ void
+ StartIOKitMatching(void)
+ {
+@@ -200,6 +465,9 @@
+ 	if (__improbable(!ok)) {
+ 		panic("Failed to start IOService matching");
+ 	}
++#if defined(__arm64__) && defined(MSM8996)
++	g0345d_register_soft_aes(gRootNub);
++#endif
+ 
+ #if !NO_KEXTD
+ 	if (OSKext::iokitDaemonAvailable()) {
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -33,6 +33,7 @@
+     char     namebuf[16];
+ };
+ extern struct g179_sysctl_state g179_sc;
++extern volatile uint64_t g180_aes_state;
+ struct g103_record {
+     uint64_t seq, pair, pc, lr, esr, far, value, thread;
+     uint32_t kind;
+@@ -94,7 +95,7 @@
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g104_progress_cell("V179 SYSCTL", 179, 0);
++    g104_progress_cell("V180 IOAES", 180, 0);
+     g104_progress_cell("SEQ", g103.seq, 1);
+     g104_progress_cell("USER PC", g103.user_pc, 2);
+     g104_progress_cell("USER LR", g103.user_lr, 3);
+@@ -115,7 +116,7 @@
+     }
+     g104_progress_cell("VM BEGIN", g103.vm_begin, 11);
+     g104_progress_cell("VM DONE", g103.vm_done, 12);
+-    g104_progress_cell("VM RC", g103.vm_rc, 13);
++    g104_progress_cell("AES STATE", __atomic_load_n(&g180_aes_state, __ATOMIC_ACQUIRE), 13);
+     g104_progress_cell("SVC NR", g103.svc_nr, 14);
+     g104_progress_cell("BSD NR", g103.bsd_nr, 15);
+     g104_progress_cell("BSD ERR", g103.bsd_err, 16);
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V179 SYSCTL", 0);
++		g0345d_batch_cell("G0345D XNU V180 IOAES", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

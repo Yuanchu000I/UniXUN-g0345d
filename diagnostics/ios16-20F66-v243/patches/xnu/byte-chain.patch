@@ -1,0 +1,200 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V90", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V91", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V90 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V91 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2646,6 +2646,48 @@
+     }
+     os_atomic_store(&g0345d_event_busy, 0U, release);
+ }
++/* V91: compare the original COPYIN result with a managed physical alias.
++ * mmu_uvtop performs the existing bounded translation query; preserve PAR.
++ * No user access, cache maintenance, page-table or saved-state writes here.
++ */
++extern void g0345d_md_snapshot(uint64_t values[10]);
++static uint64_t g0345d_undef_pc;
++
++__attribute__((noinline)) static void
++g0345d_byte_chain(uint64_t pc)
++{
++    uint64_t md[10];
++    g0345d_md_snapshot(md);
++    uint64_t pa = 0, word = ~0ULL, before = ~0ULL, after = ~0ULL;
++    if (!(pc & 3U) && (pc & 4095U) >= 4U && (pc & 4095U) <= 4088U) {
++        uint64_t saved_par = __builtin_arm_rsr64("PAR_EL1");
++        pa = mmu_uvtop((vm_offset_t)pc);
++        __builtin_arm_wsr64("PAR_EL1", saved_par);
++        __asm__ volatile("isb" ::: "memory");
++        if (pa && pmap_valid_address((pmap_paddr_t)pa) &&
++            (pa & 4095U) == (pc & 4095U)) {
++            before = ml_phys_read_word((vm_offset_t)(pa - 4U));
++            word = ml_phys_read_word((vm_offset_t)pa);
++            after = ml_phys_read_word((vm_offset_t)(pa + 4U));
++        }
++    }
++    /* Capture all values before any diagnostic rendering. */
++    g0345d_gic_value("MD STATE", md[0], 26);
++    g0345d_gic_value("MD SRC PA", md[1], 27);
++    g0345d_gic_value("MD DST PA", md[2], 28);
++    g0345d_gic_value("MD SRC", md[3], 29);
++    g0345d_gic_value("MD DST", md[4], 32);
++    g0345d_gic_value("MD NOW", md[5], 33);
++    g0345d_gic_value("MD SIDES", md[6], 38);
++    g0345d_gic_value("MD DSTSIDES", md[7], 7);
++    g0345d_gic_value("MD NOWSIDES", md[8], 9);
++    g0345d_gic_value("MD IO", md[9], 39);
++    g0345d_gic_value("U PA", pa, 34);
++    g0345d_gic_value("U PHYS", word, 35);
++    g0345d_gic_value("U PREV", before, 36);
++    g0345d_gic_value("U NEXT", after, 37);
++}
++
+ 
+ /* V90: observe one native uncategorized-instruction handler invocation.
+  * Reuse its original COPYIN result: no added user-memory read, retry,
+@@ -2659,6 +2701,7 @@
+     if (!g0345d_after_late_active() || !g0345d_post_fault_context(state) ||
+         !os_atomic_cmpxchg(&g0345d_undef_claimed, 0U, 1U, relaxed)) { return 0; }
+     const uint64_t pc = get_saved_state_pc(state);
++    g0345d_undef_pc = pc;
+     const uint64_t sp = get_saved_state_sp(state);
+     const uint64_t lr = get_saved_state_lr(state);
+     const uint64_t psr = get_saved_state_cpsr(state);
+@@ -2678,6 +2721,7 @@
+ g0345d_undef_copied(uint32_t token, int result, uint32_t instruction)
+ {
+     if (!token) { return; }
++    g0345d_byte_chain(g0345d_undef_pc);
+     g0345d_gic_value("U INSN", instruction, 19);
+     g0345d_gic_value("U COPYRC", (uint32_t)result, 30);
+     g0345d_gic_value("U STEP", 2U, 16);
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -90,6 +90,7 @@
+ #include <sys/vm.h>
+ #include <sys/uio_internal.h>
+ #include <libkern/libkern.h>
++#include <os/atomic_private.h>
+ 
+ #include <vm/pmap.h>
+ #include <vm/vm_pager.h>
+@@ -173,6 +174,10 @@
+ #define mdRO            0x02    /* This device is read-only */
+ #define mdPhys          0x04    /* This device is in physical memory */
+ 
++/* V91 bounded byte-path observation. */
++static uint32_t g0345d_md_before(int, uint64_t, uint64_t, uintptr_t);
++static void g0345d_md_after(uint32_t, uint64_t, uintptr_t);
++
+ int mdevBMajor = -1;
+ int mdevCMajor = -1;
+ 
+@@ -308,8 +313,10 @@
+ 
+ 	if (buf_flags(bp) & B_READ) {                                   /* Is this a read? */
+ 		if (!(mdev[devid].mdFlags & mdPhys)) {                   /* Physical mapped disk? */
++			uint32_t byte_token = g0345d_md_before(devid, blkoff, buf_count(bp), (uintptr_t)vaddr);
+ 			bcopy((void *)((uintptr_t)fvaddr),
+ 			    (void *)vaddr, (size_t)buf_count(bp));      /* This is virtual, just get the data */
++			g0345d_md_after(byte_token, blkoff, (uintptr_t)vaddr);
+ 		} else {
+ 			left = buf_count(bp);                                           /* Init the amount left to copy */
+ 			while (left) {                                                           /* Go until it is all copied */
+@@ -772,3 +779,80 @@
+ 
+ 	return 0;
+ }
++
++/* V91: one bounded observation of the first virtual RAM-disk read covering
++ * dyld/file 0x5313c..0x53147 in the frozen N4KROOT fixture. No I/O alteration.
++ * The retained device address belongs to mdev, not to a transient buf mapping.
++ */
++#define G0345D_MD_TARGET 0xd5140ULL
++static uint32_t g0345d_md_claim;
++static struct {
++    uint64_t base, src_pa, dst_pa, io;
++    uint32_t devid, src[3], dst[3];
++} g0345d_md_record;
++
++static uint32_t
++g0345d_md_before(int devid, uint64_t offset, uint64_t count, uintptr_t dst)
++{
++    if (os_atomic_load(&g0345d_md_claim, relaxed) ||
++        devid < 0 || devid >= NB_MAX_MDEVICES ||
++        (mdev[devid].mdFlags & (mdInited | mdPhys)) != mdInited ||
++        ((uint64_t)mdev[devid].mdSize << 12) != 1458176ULL ||
++        offset > G0345D_MD_TARGET - 4 || count < 12 ||
++        count > 1458176ULL - offset ||
++        G0345D_MD_TARGET - 4 - offset > count - 12 ||
++        !dst || dst > UINTPTR_MAX - count || (dst & 3)) { return 0; }
++    uint64_t base = mdev[devid].mdBase << 12;
++    if (!base || base > UINT64_MAX - 1458176ULL) { return 0; }
++    const volatile uint64_t *header = (const volatile uint64_t *)(uintptr_t)base;
++    if (header[0] != 0x00544f4f524b344eULL || header[1] != 0x0000000200000001ULL ||
++        header[2] != 4096ULL || header[3] != 525088ULL ||
++        header[4] != 532480ULL || header[5] != 922912ULL ||
++        !os_atomic_cmpxchg(&g0345d_md_claim, 0U, 1U, acquire)) { return 0; }
++    uintptr_t source = (uintptr_t)(base + G0345D_MD_TARGET);
++    uintptr_t sink = dst + (uintptr_t)(G0345D_MD_TARGET - offset);
++    g0345d_md_record.base = base;
++    g0345d_md_record.devid = (uint32_t)devid;
++    g0345d_md_record.io = (offset << 32) | count;
++    ppnum_t src_page = pmap_find_phys(kernel_pmap, source);
++    ppnum_t dst_page = pmap_find_phys(kernel_pmap, sink);
++    g0345d_md_record.src_pa = src_page ? ((uint64_t)src_page << 12) | (source & 4095U) : 0;
++    g0345d_md_record.dst_pa = dst_page ? ((uint64_t)dst_page << 12) | (sink & 4095U) : 0;
++    const volatile uint32_t *words = (const volatile uint32_t *)source;
++    for (unsigned i = 0; i < 3; i++) { g0345d_md_record.src[i] = words[(int)i - 1]; }
++    return 1U;
++}
++
++static void
++g0345d_md_after(uint32_t token, uint64_t offset, uintptr_t dst)
++{
++    if (!token) { return; }
++    const volatile uint32_t *words = (const volatile uint32_t *)(dst + (uintptr_t)(G0345D_MD_TARGET - offset));
++    for (unsigned i = 0; i < 3; i++) { g0345d_md_record.dst[i] = words[(int)i - 1]; }
++    os_atomic_store(&g0345d_md_claim, 2U, release);
++}
++
++void g0345d_md_snapshot(uint64_t values[10]);
++__attribute__((noinline)) void
++g0345d_md_snapshot(uint64_t values[10])
++{
++    for (unsigned i = 0; i < 10; i++) { values[i] = ~0ULL; }
++    values[0] = os_atomic_load(&g0345d_md_claim, acquire);
++    if (values[0] != 2U) { return; }
++    values[1] = g0345d_md_record.src_pa;
++    values[2] = g0345d_md_record.dst_pa;
++    values[3] = g0345d_md_record.src[1];
++    values[4] = g0345d_md_record.dst[1];
++    values[6] = ((uint64_t)g0345d_md_record.src[0] << 32) | g0345d_md_record.src[2];
++    values[7] = ((uint64_t)g0345d_md_record.dst[0] << 32) | g0345d_md_record.dst[2];
++    values[9] = g0345d_md_record.io;
++    unsigned devid = g0345d_md_record.devid;
++    if ((mdev[devid].mdFlags & (mdInited | mdPhys)) == mdInited &&
++        mdev[devid].mdBase << 12 == g0345d_md_record.base &&
++        ((uint64_t)mdev[devid].mdSize << 12) == 1458176ULL) {
++        const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)(g0345d_md_record.base + G0345D_MD_TARGET);
++        uint32_t before = words[-1], current = words[0], after = words[1];
++        values[5] = current;
++        values[8] = ((uint64_t)before << 32) | after;
++    }
++}

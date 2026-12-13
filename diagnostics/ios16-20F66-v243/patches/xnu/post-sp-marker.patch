@@ -1,0 +1,92 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V79", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V80", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V79 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V80 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -1140,20 +1140,26 @@
+ 	dc		civac, x1
+ 	add		x1, x1, #3200
+ 	.endr
+ 	dsb		sy
+ Lg0345d_final_marker_done:
++	/* V80: zero remains on the original tail; only the validated late path
++	 * may use the post-SP alternate. D itself leaves x1 nonzero. */
++	cbnz		x1, Lg0345d_post_sp_marker
+ #endif
+ 
+ 	// Restore stack pointer and our last two GPRs
+ 	ldr		x1, [x0, SS64_SP]
+ 	mov		sp, x1
+ 
+ #if __ARM_KERNEL_PROTECT__
+ 	ldr		w18, [x0, SS64_CPSR]				// Stash CPSR
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
++#if !__ARM_KERNEL_PROTECT__
++Lg0345d_final_gpr_reload:
++#endif
+ 	ldp		x0, x1, [x0, SS64_X0]				// Restore the GPRs
+ 
+ #if __ARM_KERNEL_PROTECT__
+ 	/* If we are going to eret to userspace, we must unmap the kernel. */
+ 	tbnz		w18, PSR64_MODE_EL_SHIFT, Lskip_ttbr1_switch
+@@ -1179,10 +1185,34 @@
+ 	/* We don't need an ISB here, as the eret is synchronizing. */
+ Lskip_ttbr1_switch:
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
+ 	ERET_CONTEXT_SYNCHRONIZING
++
++#if !__ARM_KERNEL_PROTECT__
++Lg0345d_post_sp_marker:
++	/* V80: repeat the exact two native SP instructions on this gated path.
++	 * Thereafter no stack access/call/FP/SIMD/flags or other GPR write.
++	 * x0 remains the saved-state base and final x0/x1 reload is shared. */
++	ldr		x1, [x0, SS64_SP]
++	mov		sp, x1
++	MOV64		x1, 0xffffff80835e8968
++	.rept 16
++	str		x1, [x1, #0]
++	str		x1, [x1, #8]
++	str		x1, [x1, #16]
++	str		x1, [x1, #24]
++	str		x1, [x1, #32]
++	str		x1, [x1, #40]
++	dc		civac, x1
++	add		x1, x1, #40
++	dc		civac, x1
++	add		x1, x1, #3200
++	.endr
++	dsb		sy
++	b		Lg0345d_final_gpr_reload
++#endif
+ 
+ user_take_ast:
+ 	PUSH_FRAME
+ 	bl		EXT(ast_taken_user)							// Handle all ASTs, may return via continuation
+ 	POP_FRAME

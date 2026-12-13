@@ -1,0 +1,115 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V30", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V31", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1043,7 +1043,9 @@
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 	/* setup console output */
++	g0345d_trace("V31 PE_init_printf enter");
+ 	PE_init_printf(FALSE);
++	g0345d_trace("V31 PE_init_printf returned");
+ 	/* Diagnostic printf_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #30016\n"
+@@ -1074,7 +1076,9 @@
+ #endif
+ #endif
+ 
++	g0345d_trace("V31 cpu_machine_idle_init enter");
+ 	cpu_machine_idle_init(TRUE);
++	g0345d_trace("V31 cpu_machine_idle_init returned");
+ 	/* Diagnostic idle_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #30826\n"
+@@ -1099,7 +1103,9 @@
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
++	g0345d_trace("V31 PE_init_platform enter");
+ 	PE_init_platform(TRUE, &BootCpuData);
++	g0345d_trace("V31 PE_init_platform returned");
+ 	/* Diagnostic platform_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #31636\n"
+@@ -1130,7 +1136,9 @@
+ 		panic("The cpumask=N boot arg cannot be used together with cpus=N, and the boot CPU must be enabled");
+ 	}
+ 
++	g0345d_trace("V31 ml_map_cpu_pio enter");
+ 	ml_map_cpu_pio();
++	g0345d_trace("V31 ml_map_cpu_pio returned");
+ 
+ #if APPLE_ARM64_ARCH_FAMILY
+ 	configure_late_apple_regs();
+@@ -1138,7 +1146,9 @@
+ 
+ #endif
+ 
++	g0345d_trace("V31 cpu_timebase_init enter");
+ 	cpu_timebase_init(TRUE);
++	g0345d_trace("V31 cpu_timebase_init returned");
+ 	/* Diagnostic timebase_return: 8 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #32446\n"
+@@ -1168,7 +1178,9 @@
+ 	kptimer_curcpu_up();
+ #endif /* KPERF */
+ 
++	g0345d_trace("V31 PE_init_cpu enter");
+ 	PE_init_cpu();
++	g0345d_trace("V31 PE_init_cpu returned");
+ 	/* Diagnostic cpu_return: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */	/* Diagnostic cpu_return_v23: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #59328\n"
+@@ -1215,7 +1227,9 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++	g0345d_trace("V31 fiq_context_init enter");
+ 	fiq_context_init(TRUE);
++	g0345d_trace("V31 fiq_context_init returned");
+ 	/* Diagnostic fiq_return: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */	/* Diagnostic fiq_return_v23: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #60138\n"
+@@ -1273,6 +1287,7 @@
+ 	 * the actual DRAM base address and size as reported by iBoot through the
+ 	 * device tree.
+ 	 */
++	g0345d_trace("V31 DRAM lookup enter");
+ 	unsigned long const *dram_base;
+ 	unsigned long const *dram_size;
+ 
+@@ -1290,6 +1305,7 @@
+ 
+ 	gDramBase = *dram_base;
+ 	gDramSize = *dram_size;
++	g0345d_trace("V31 DRAM values ready");
+ 	/* Diagnostic dram_ready_v23: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #60948\n"
+@@ -1344,7 +1360,9 @@
+ 	 * function, we do not risk failing the check even though
+ 	 * we mutate the guard word during execution.
+ 	 */
++	g0345d_trace("V31 early_random enter");
+ 	__stack_chk_guard = (unsigned long)early_random();
++	g0345d_trace("V31 early_random returned");
+ 	/* Zero a byte of the protector to guard
+ 	 * against string vulnerabilities
+ 	 */
+@@ -1395,6 +1413,7 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++	g0345d_trace("V31 machine_startup enter");
+ 	machine_startup(args);
+ }
+ 

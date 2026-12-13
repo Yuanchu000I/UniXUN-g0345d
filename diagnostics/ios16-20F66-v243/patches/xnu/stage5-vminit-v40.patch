@@ -1,0 +1,105 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V39", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V40", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V39 BSD", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V40 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -1806,3 +1806,12 @@
+   g0345d_gic_value("BSD ENTER", entered_mask, 38);
+  }
+ }
++
++
++/* V40: latest root-device lookup state shares the BSD diagnostic grid. */
++void g0345d_root_value(unsigned int state);
++__attribute__((noinline)) void
++g0345d_root_value(unsigned int state)
++{
++ g0345d_gic_value("ROOT STATE", state, 37);
++}
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -652,6 +652,8 @@
+ 	return true;
+ }
+ 
++extern "C" void g0345d_root_value(unsigned int state);
++
+ kern_return_t
+ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+     dev_t * root, u_int32_t * oflags )
+@@ -676,15 +678,20 @@
+ 	const char *        uuidStr = NULL;
+ 
+ 	static int          mountAttempts = 0;
++	const bool traceFirstRoot = (mountAttempts == 0);
+ 
+ 	int xchar, dchar;
+ 
++	if (traceFirstRoot) { g0345d_root_value(1); }
+ 	// stall here for anyone matching on the IOBSD resource to finish (filesystems)
+ 	matching = IOService::serviceMatching(gIOResourcesKey);
+ 	assert(matching);
+ 	matching->setObject(gIOResourceMatchedKey, gIOBSDKey);
+ 
+-	if ((service = IOService::waitForMatchingService(matching, 30ULL * kSecondScale))) {
++	if (traceFirstRoot) { g0345d_root_value(2); }
++	service = IOService::waitForMatchingService(matching, 30ULL * kSecondScale);
++	if (traceFirstRoot) { g0345d_root_value(service ? 3 : 4); }
++	if (service) {
+ 		OSSafeReleaseNULL(service);
+ 	} else {
+ 		IOLog("!BSD\n");
+@@ -847,9 +854,12 @@
+ 		}
+ 	}
+ 
++	if (traceFirstRoot) { g0345d_root_value(5); }
++
+ 	if (!matching) {
+ 		OSString * astring;
+ 		// Match any HFS media
++		if (traceFirstRoot) { g0345d_root_value(6); }
+ 
+ 		matching = IOService::serviceMatching( "IOMedia" );
+ 		assert(matching);
+@@ -860,6 +870,7 @@
+ 		}
+ 	}
+ 
++	if (traceFirstRoot) { g0345d_root_value(7); }
+ 	if (gIOKitDebug & kIOWaitQuietBeforeRoot) {
+ 		IOLog( "Waiting for matching to complete\n" );
+ 		IOService::getPlatform()->waitQuiet();
+@@ -884,7 +895,9 @@
+ 		t.tv_sec = ROOTDEVICETIMEOUT;
+ 		t.tv_nsec = 0;
+ 		matching->retain();
++		if (traceFirstRoot) { g0345d_root_value(8); }
+ 		service = IOService::waitForService( matching, &t );
++		if (traceFirstRoot) { g0345d_root_value(service ? 9 : 10); }
+ 		if ((!service) || (mountAttempts == 10)) {
+ #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
+ 			PE_display_icon( 0, "noroot");
+@@ -974,6 +987,7 @@
+ iofrootx:
+ 
+ 	IOService::setRootMedia(service);
++	if (traceFirstRoot) { g0345d_root_value(11); }
+ 
+ 	if ((gIOKitDebug & (kIOLogDTree | kIOLogServiceTree | kIOLogMemory)) && !debugInfoPrintedOnce) {
+ 		IOService::getPlatform()->waitQuiet();

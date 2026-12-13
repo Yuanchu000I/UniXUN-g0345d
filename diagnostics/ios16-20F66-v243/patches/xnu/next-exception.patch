@@ -1,0 +1,110 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V80", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V81", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V80 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V81 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -504,10 +504,29 @@
+ 	.align 2
+ fleh_dispatch64:
+ 	/* Save arm_saved_state64 */
+ 	SPILL_REGISTERS KERNEL_MODE
+ 
++#if !__ARM_KERNEL_PROTECT__
++	/* V81: the full interrupted context is now saved. Before user GPR/FPCR
++	 * sanitization, a post-SP armed entry may record its first next context.
++	 * x23 (CPSR) and x25 (FPCR) remain callee-saved; restore x0/x1 inputs.
++	 * x2 is dead until the original sanitization/FLEH argument setup. */
++	adrp		x2, EXT(g0345d_after_sp_armed)@page
++	add		x2, x2, EXT(g0345d_after_sp_armed)@pageoff
++	ldar		x2, [x2]
++	cbz		x2, Lg0345d_next_entry_done
++	mov		x21, x0
++	mov		x22, x1
++	PUSH_FRAME
++	bl		EXT(g0345d_next_entry_probe)
++	POP_FRAME
++	mov		x0, x21
++	mov		x1, x22
++Lg0345d_next_entry_done:
++#endif
++
+ 	/* If exception is from userspace, zero unused registers */
+ 	and		x23, x23, #(PSR64_MODE_EL_MASK)
+ 	cmp		x23, #(PSR64_MODE_EL0)
+ 	bne		1f
+ 
+@@ -1193,10 +1212,15 @@
+ 	/* V80: repeat the exact two native SP instructions on this gated path.
+ 	 * Thereafter no stack access/call/FP/SIMD/flags or other GPR write.
+ 	 * x0 remains the saved-state base and final x0/x1 reload is shared. */
+ 	ldr		x1, [x0, SS64_SP]
+ 	mov		sp, x1
++	/* V81: monotonic nonzero release publication before E. Repeated stores
++	 * do not reset the separate one-shot claim. Only temporary x1 changes. */
++	adrp		x1, EXT(g0345d_after_sp_armed)@page
++	add		x1, x1, EXT(g0345d_after_sp_armed)@pageoff
++	stlr		x1, [x1]
+ 	MOV64		x1, 0xffffff80835e8968
+ 	.rept 16
+ 	str		x1, [x1, #0]
+ 	str		x1, [x1, #8]
+ 	str		x1, [x1, #16]
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2378,5 +2378,31 @@
+ 	}
+ 
+ 	panic_with_thread_kernel_state("Invalid kernel stack pointer (probable corruption).", &context->ss);
+ }
+ 
++
++/* V81: append-only diagnostics preserve every original source line number.
++ * A nonzero arm is published after native SP loading, before E stores.
++ * Observe the first later dispatch on the exact target, including EL1.
++ * No user-memory access, allocation, locks, state writes or handler changes.
++ * ESR/FAR are the saved raw registers; for IRQ/FIQ they may be stale.
++ */
++uint64_t g0345d_after_sp_armed;
++static uint32_t g0345d_next_entry_seen;
++void g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler);
++__attribute__((noinline)) void
++g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler)
++{
++	if (!os_atomic_load(&g0345d_after_sp_armed, acquire) ||
++	    os_atomic_load(&g0345d_next_entry_seen, relaxed) ||
++	    !g0345d_trace_is_exec_target() || state == NULL || !is_saved_state64(state) ||
++	    !g0345d_trace_is_pid1()) { return; }
++	if (!os_atomic_cmpxchg(&g0345d_next_entry_seen, 0U, 1U, relaxed)) { return; }
++	/* Claim before drawing: nested entries cannot recurse into these draws. */
++	g0345d_gic_value("NEXT FLEH", handler, 19);
++	g0345d_gic_value("NEXT PC", get_saved_state_pc(state), 16);
++	g0345d_gic_value("NEXT PSR", get_saved_state_cpsr(state), 17);
++	g0345d_gic_value("NEXT SP", get_saved_state_sp(state), 18);
++	g0345d_gic_value("NEXT ESR", get_saved_state_esr(state), 1);
++	g0345d_gic_value("NEXT FAR", get_saved_state_far(state), 37);
++}

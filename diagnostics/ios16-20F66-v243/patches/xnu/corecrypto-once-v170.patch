@@ -1,0 +1,32 @@
+--- a/osfmk/prng/prng_random.c
++++ b/osfmk/prng/prng_random.c
+@@ -453,6 +453,18 @@
+ 		}
+ 		return;
+ 	}
++	/*
++	 * When the prelinked kernelcache already carries the original
++	 * com.apple.kec.corecrypto (AppleKernelExternalComponent=true),
++	 * InitIOKit -> RECORD KEXTS starts it before PE_init_iokit reaches
++	 * source_corecrypto14_bootstrap(). Reuse that single provider instead of
++	 * double-initializing the source-built corecrypto14 provider.
++	 */
++	if (!started && crypto_init && g_crypto_funcs != NULL && prng_ready) {
++		source_corecrypto14_status = KERN_SUCCESS;
++		started = true;
++		return;
++	}
+ 	if (started || crypto_init || g_crypto_funcs != NULL || prng_ready) {
+ 		panic("source corecrypto duplicate or recursive initialization");
+ 	}
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V169 IOKIT", 0);
++		g0345d_batch_cell("G0345D XNU V170 CRYPTO", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

@@ -7,7 +7,35 @@ build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-07 (V223–V227)
+## Current checkpoint — 2026-12-13 (V243: First Live iOS 16.5 Pixels on G0345D)
+
+Real-hardware volatile RAM boots on G0345D (zero persistent writes) now render
+**live full-screen iOS 16.5 (`20F66`) `SpringBoard` pixels** onto the
+`1080×1920` LCD via XNU `8796.121.2` + **13 authentic 20F66 donor kexts** +
+MockFS v3 (`480`-node CPG RAM-root):
+
+- **V233–V237**: Expanded MockFS v3 to `480` nodes and added authentic 20F66
+  collation, `langid.inv`, `CoreMaterial` recipes/luminance map, `UIKitCore` /
+  `MaterialKit` / `SpringBoard*` / `CoverSheet` `Assets.car`, and
+  `AddressBookLegacy` + core UI framework plists. **`SpringBoard` reached zero
+  crashes** (`T=0, A=0, S=0`, 16 live processes) and `backboardd` powered on the
+  display (`RequestPowerChange(1)`).
+- **V239–V240**: Raised the bounded WDT pet cap (`180s → 420s`, hardware 30s WDT
+  still guarantees automatic recovery). `SpringBoard` completed launch into
+  `UIApplicationMain → GSEventRunModal → CFRunLoopRunSpecific` (`72,710`
+  syscalls, 0 crashes), userland created **6 real `IOSurface`s** (`kIOReturnSuccess`),
+  and `IOMobileFramebuffer` received `572` calls.
+- **V241–V243**: Verified `IOSurface::getMemoryDescriptor()` at offset `+56` in
+  20F66 `IOSurface.kext`, wrapped `md->readBytes()` with `md->prepare()` /
+  `md->complete()`, and enabled all-format blitting. Real hardware rendered
+  **76 live frames** (`V243 LIVE`, `2,073,600` non-zero pixels = full
+  `1080×1920`), displaying a crisp white full-screen iOS 16.5 UI canvas with 5
+  centered anti-aliased `[?]` missing-glyph boxes (next: pack 20F66 `SFUI.ttf`
+  system fonts in V244).
+
+See the [V243 first live pixels milestone and 227-patch snapshot](diagnostics/ios16-20F66-v243/README.md).
+
+## Earlier checkpoint — 2026-12-07 (V223–V227)
 
 Real-hardware volatile RAM boots on G0345D now run XNU 8796.121.2 with **13
 authentic 20F66 donor kexts prelinked** (`AMFI`, `CoreTrust`, `AppleImage4`,

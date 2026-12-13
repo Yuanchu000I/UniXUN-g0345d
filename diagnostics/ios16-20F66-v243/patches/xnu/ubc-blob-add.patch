@@ -1,0 +1,213 @@
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -125,8 +125,9 @@
+ ZONE_DEFINE_ID(ZONE_ID_CS_BLOB, "cs_blob zone", struct cs_blob,
+     ZC_READONLY | ZC_ZFREE_CLEARMEM);
+ 
+ extern int cs_debug;
++extern void g0345d_userland_stage(unsigned int, uint64_t);
+ 
+ #define PAGE_SHIFT_4K           (12)
+ 
+ static boolean_t
+@@ -4588,8 +4589,11 @@
+ 	struct image_params *imgp,
+ 	__unused int    flags,
+ 	struct cs_blob  **ret_blob)
+ {
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x64U, (uint64_t)size);
++	}
+ 	ptrauth_generic_signature_t cs_blob_sig = {0};
+ 	struct ubc_info *uip = NULL;
+ 	struct cs_blob tmp_blob = {0};
+ 	struct cs_blob *blob_ro = NULL;
+@@ -4620,8 +4624,11 @@
+ 	 * We initialize a temporary blob whose contents are then copied into an RO
+ 	 * blob which we allocate from the read-only allocator.
+ 	 */
+ 	error = cs_blob_init_validated(addr, size, &tmp_blob, &cd);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x65U, (uint64_t)(int64_t)error);
++	}
+ 	if (error != 0) {
+ 		printf("unable to create a validated cs_blob object: %d\n", error);
+ 		return error;
+ 	}
+@@ -4631,8 +4638,11 @@
+ 	tmp_blob.csb_base_offset = base_offset;
+ 
+ 	/* Perform 1st stage reconstitution */
+ 	error = reconstitute_code_signature(&tmp_blob);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x66U, (uint64_t)(int64_t)error);
++	}
+ 	if (error != 0) {
+ 		goto out;
+ 	}
+ 
+@@ -4665,8 +4675,11 @@
+ 	tmp_blob.csb_vnode = vp;
+ 
+ 	/* AMFI needs to see the current blob state at the RO address */
+ 	zalloc_ro_update_elem(ZONE_ID_CS_BLOB, blob_ro, &tmp_blob);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x67U, (uint64_t)(blob_ro != NULL));
++	}
+ 
+ #if CODE_SIGNING_MONITOR
+ 	error = register_code_signature_monitor(
+ 		vp,
+@@ -4685,8 +4698,11 @@
+ 		OS_PTRAUTH_DISCRIMINATOR("cs_blob.csb_csm_obj")));
+ #endif /* HAS_APPLE_PAC */
+ 
+ #endif /* CODE_SIGNING_MONITOR */
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x68U, 0);
++	}
+ 
+ #if CONFIG_MACF
+ 	unsigned int cs_flags = tmp_blob.csb_flags;
+ 	unsigned int signer_type = tmp_blob.csb_signer_type;
+@@ -4732,18 +4748,27 @@
+ 		error = EPERM;
+ 		goto out;
+ 	}
+ #endif /* CONFIG_MACF */
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x69U, (uint64_t)(int64_t)error);
++	}
+ 
+ #if CODE_SIGNING_MONITOR
+ 	error = verify_code_signature_monitor(&tmp_blob);
+ 	if (error != 0) {
+ 		goto out;
+ 	}
+ #endif
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x6aU, (uint64_t)(int64_t)error);
++	}
+ 
+ 	/* Perform 2nd stage reconstitution */
+ 	error = reconstitute_code_signature_2nd_stage(&tmp_blob);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x6bU, (uint64_t)(int64_t)error);
++	}
+ 	if (error != 0) {
+ 		goto out;
+ 	}
+ 
+@@ -4767,8 +4792,11 @@
+ 	 * that is the last part of signature validation which can shift the code
+ 	 * signature around.
+ 	 */
+ 	error = accelerate_entitlement_queries(&tmp_blob);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x6cU, (uint64_t)(int64_t)error);
++	}
+ 	if (error != 0) {
+ 		goto out;
+ 	}
+ 
+@@ -4799,8 +4827,11 @@
+ 
+ #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
+ 	/* Authenticate before publishing the signed object or taking its locks. */
+ 	error = cs_native4k_prepare(vp, &tmp_blob);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x6dU, (uint64_t)(int64_t)error);
++	}
+ 	if (error != 0) {
+ 		goto out;
+ 	}
+ #endif
+@@ -4821,8 +4852,11 @@
+ 		error = ENOENT;
+ 		goto out;
+ 	}
+ 	uip = vp->v_ubcinfo;
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x6eU, (uint64_t)(uip != NULL));
++	}
+ 
+ 	/* check if this new blob overlaps with an existing blob */
+ 	for (oblob = ubc_get_cs_blobs(vp);
+ 	    oblob != NULL;
+@@ -4908,10 +4942,16 @@
+ 			}
+ 		}
+ 	}
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x6fU, 1);
++	}
+ 	/* mark this vnode's VM object as having "signed pages" */
+ 	kr = memory_object_signed(uip->ui_control, TRUE);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x70U, (uint64_t)(int64_t)kr);
++	}
+ 	if (kr != KERN_SUCCESS) {
+ 		vnode_unlock(vp);
+ 		error = ENOENT;
+ 		goto out;
+@@ -4964,8 +5004,11 @@
+ 	 * is, while still keeping the list valid. Useful for if we validate a
+ 	 * page while adding in a new blob for this vnode.
+ 	 */
+ 	uip->cs_blobs = blob_ro;
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x71U, (uint64_t)(uip->cs_blobs != NULL));
++	}
+ 
+ 	/* Make sure to reload pointer from uip to double check */
+ 	if (uip->cs_blobs->csb_next) {
+ 		zone_require_ro(ZONE_ID_CS_BLOB, sizeof(struct cs_blob), uip->cs_blobs->csb_next);
+@@ -4987,8 +5030,11 @@
+ 		vnode_putname_printable(name);
+ 	}
+ 
+ 	vnode_unlock(vp);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x72U, (uint64_t)record_mtime);
++	}
+ 
+ 	if (record_mtime) {
+ 		vnode_mtime(vp, &uip->cs_mtime, vfs_context_current());
+ 	}
+@@ -4996,8 +5042,11 @@
+ 	if (ret_blob) {
+ 		*ret_blob = blob_ro;
+ 	}
+ 
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(0x73U, (uint64_t)(int64_t)error);
++	}
+ 	error = 0;      /* success ! */
+ 
+ out:
+ 	if (error) {
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V52", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V53", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V52 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V53 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

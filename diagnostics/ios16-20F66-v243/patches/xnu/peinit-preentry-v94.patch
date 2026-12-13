@@ -1,0 +1,197 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V93", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V94", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -226,7 +226,7 @@
+ 	}
+ }
+ 
+-/* V93: read-only snapshots of the loader RAM disk at four boot boundaries.
++/* V94: read-only snapshots of the loader RAM disk at five boot boundaries.
+  * Run only on the boot CPU, after SecureDTInit and before secondary startup.
+  * Validate the DT range, both translations and the fixture header before reads.
+  * No allocation, display, cache maintenance, or page-table modification.
+@@ -236,7 +236,109 @@
+ static struct {
+     uint64_t base, sides;
+     uint32_t word, status;
+-} g0345d_rd_stages[4];
++} g0345d_rd_stages[5];
++
++static int
++g0345d_rd_dt_name_equal(const char *field, const char *name)
++{
++    for (unsigned int i = 0; i < 32U; i++) {
++        if (field[i] != name[i]) { return 0; }
++        if (name[i] == '\0') { return 1; }
++    }
++    return 0;
++}
++
++static const unsigned char *
++g0345d_rd_dt_properties_end(const unsigned char *node, const unsigned char *end)
++{
++    if (node == NULL || node > end || (size_t)(end - node) < 8U) { return NULL; }
++    uint32_t count = ((const uint32_t *)(const void *)node)[0];
++    const unsigned char *p = node + 8U;
++    for (uint32_t i = 0; i < count; i++) {
++        if (p > end || (size_t)(end - p) < 36U) { return NULL; }
++        const uint32_t length = ((const uint32_t *)(const void *)(p + 32U))[0];
++        if (length > UINT32_MAX - 3U) { return NULL; }
++        const size_t padded = ((size_t)length + 3U) & ~(size_t)3U;
++        p += 36U;
++        if (p > end || padded > (size_t)(end - p)) { return NULL; }
++        p += padded;
++    }
++    return p;
++}
++
++static int
++g0345d_rd_dt_property(const unsigned char *node, const unsigned char *end,
++    const char *name, const void **value, unsigned int *length)
++{
++    if (node == NULL || node > end || (size_t)(end - node) < 8U) { return 0; }
++    uint32_t count = ((const uint32_t *)(const void *)node)[0];
++    const unsigned char *p = node + 8U;
++    for (uint32_t i = 0; i < count; i++) {
++        if (p > end || (size_t)(end - p) < 36U) { return 0; }
++        const uint32_t bytes = ((const uint32_t *)(const void *)(p + 32U))[0];
++        if (bytes > UINT32_MAX - 3U) { return 0; }
++        const size_t padded = ((size_t)bytes + 3U) & ~(size_t)3U;
++        const unsigned char *next = p + 36U;
++        if (next > end || padded > (size_t)(end - next)) { return 0; }
++        if (g0345d_rd_dt_name_equal((const char *)p, name)) {
++            *value = next;
++            *length = bytes;
++            return 1;
++        }
++        p = next + padded;
++    }
++    return 0;
++}
++
++static const unsigned char *
++g0345d_rd_dt_skip_tree(const unsigned char *node, const unsigned char *end,
++    unsigned int depth)
++{
++    if (depth > 64U || node == NULL || node > end || (size_t)(end - node) < 8U) { return NULL; }
++    uint32_t children = ((const uint32_t *)(const void *)node)[1];
++    const unsigned char *p = g0345d_rd_dt_properties_end(node, end);
++    if (p == NULL) { return NULL; }
++    for (uint32_t i = 0; i < children; i++) {
++        const unsigned char *next = g0345d_rd_dt_skip_tree(p, end, depth + 1U);
++        if (next == NULL || next <= p) { return NULL; }
++        p = next;
++    }
++    return p;
++}
++
++static const unsigned char *
++g0345d_rd_dt_child(const unsigned char *parent, const unsigned char *end,
++    const char *wanted)
++{
++    if (parent == NULL || parent > end || (size_t)(end - parent) < 8U) { return NULL; }
++    uint32_t children = ((const uint32_t *)(const void *)parent)[1];
++    const unsigned char *p = g0345d_rd_dt_properties_end(parent, end);
++    if (p == NULL) { return NULL; }
++    for (uint32_t i = 0; i < children; i++) {
++        if (p > end || (size_t)(end - p) < 8U) { return NULL; }
++        const void *value = NULL;
++        unsigned int length = 0;
++        if (g0345d_rd_dt_property(p, end, "name", &value, &length) && length > 0U &&
++            length == (unsigned int)strlen(wanted) + 1U && g0345d_rd_dt_name_equal((const char *)value, wanted)) { return p; }
++        const unsigned char *next = g0345d_rd_dt_skip_tree(p, end, 1U);
++        if (next == NULL || next <= p) { return NULL; }
++        p = next;
++    }
++    return NULL;
++}
++
++static int
++g0345d_rd_raw_ramdisk(boot_args *args, const void **property, unsigned int *length)
++{
++    if (args == NULL || args->deviceTreeP == NULL || args->deviceTreeLength < 8U) { return 0; }
++    uintptr_t start = (uintptr_t)args->deviceTreeP;
++    if (start > UINTPTR_MAX - args->deviceTreeLength) { return 0; }
++    const unsigned char *root = (const unsigned char *)start;
++    const unsigned char *end = (const unsigned char *)(start + args->deviceTreeLength);
++    const unsigned char *chosen = g0345d_rd_dt_child(root, end, "chosen");
++    const unsigned char *memory_map = g0345d_rd_dt_child(chosen, end, "memory-map");
++    return g0345d_rd_dt_property(memory_map, end, "RAMDisk", property, length);
++}
+ 
+ static uint64_t
+ g0345d_rd_translation(uint64_t va)
+@@ -250,12 +352,14 @@
+ __attribute__((noinline)) void
+ g0345d_rd_capture(boot_args *args, unsigned int stage)
+ {
+-    if (args == NULL || stage >= 4U || g0345d_rd_stages[stage].status) { return; }
++    if (args == NULL || stage >= 5U || g0345d_rd_stages[stage].status) { return; }
+     g0345d_rd_stages[stage].status = 1U;
+     DTEntry entry = NULL;
+     const void *property = NULL;
+     unsigned int length = 0;
+-    if (SecureDTLookupEntry(NULL, "/chosen/memory-map", &entry) != kSuccess ||
++    if (stage == 4U) {
++        if (!g0345d_rd_raw_ramdisk(args, &property, &length)) { return; }
++    } else if (SecureDTLookupEntry(NULL, "/chosen/memory-map", &entry) != kSuccess ||
+         SecureDTGetProperty(entry, "RAMDisk", &property, &length) != kSuccess ||
+         property == NULL || length != 16U) { return; }
+     /* ADT property values are only guaranteed four-byte alignment. */
+@@ -303,16 +407,16 @@
+ __attribute__((noinline)) void
+ g0345d_rd_report(void)
+ {
+-    uint64_t flags = 0, words[4], sides[4], bases[4];
+-    for (unsigned int i = 0; i < 4U; i++) {
++    uint64_t flags = 0, words[5], sides[5], bases[5];
++    for (unsigned int i = 0; i < 5U; i++) {
+         uint32_t status = g0345d_rd_stages[i].status;
+         flags |= (uint64_t)status << (i * 8U);
+         words[i] = status == 5U ? g0345d_rd_stages[i].word : ~0ULL;
+         sides[i] = status == 5U ? g0345d_rd_stages[i].sides : ~0ULL;
+         bases[i] = g0345d_rd_stages[i].base;
+     }
+-    /* Separate identity bits from the three status bytes. */
+-    if (bases[0] && bases[0] == bases[1] && bases[0] == bases[2] && bases[0] == bases[3]) { flags |= 1ULL << 32; }
++    /* Five status bytes and one identity bit. */
++    if (bases[0] && bases[0] == bases[1] && bases[0] == bases[2] && bases[0] == bases[3] && bases[0] == bases[4]) { flags |= 1ULL << 40; }
+     g0345d_gic_value("RD PEINIT", words[3], 18);
+     g0345d_gic_value("RD EARLY", words[0], 7);
+     g0345d_gic_value("RD PREVM", words[1], 9);
+@@ -320,7 +424,7 @@
+     g0345d_gic_value("RD BASE", bases[0], 36);
+     g0345d_gic_value("RD FLAGS", flags, 37);
+     g0345d_gic_value("RD ESIDES", sides[0], 39);
+-    g0345d_gic_value("RD VSIDES", sides[2], 8);
++    g0345d_gic_value("RD PEENTRY", words[4], 8);
+ }
+ 
+ extern void     patch_low_glo(void);
+@@ -1809,7 +1913,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V93 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V94 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -440,6 +440,7 @@
+ 		 * so the console can be found and the right I/O space
+ 		 * can be used..
+ 		 */
++		g0345d_rd_capture(boot_args_ptr, 4U);
+ 		SecureDTInit(PE_state.deviceTreeHead, PE_state.deviceTreeSize);
+ 		g0345d_rd_capture(boot_args_ptr, 3U);
+ 		pe_identify_machine(boot_args_ptr);

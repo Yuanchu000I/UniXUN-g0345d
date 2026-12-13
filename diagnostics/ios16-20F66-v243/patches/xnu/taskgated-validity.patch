@@ -1,0 +1,73 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7603,10 +7603,11 @@
+ 	boolean_t require_success = FALSE;
+ 	int spawn = (imgp->ip_flags & IMGPF_SPAWN);
+ 	const int vfexec = 0;
+ 	os_reason_t signature_failure_reason = OS_REASON_NULL;
+ 	boolean_t g0345d_csb_present = FALSE;
++	boolean_t g0345d_task_access_valid = FALSE;
+ 	const boolean_t g0345d_signature_pid1 = (p->p_pid == 1);
+ 	if (g0345d_signature_pid1) {
+ 		g0345d_userland_stage(0xe0U, (uint64_t)((uint32_t)error));
+ 	}
+ 
+@@ -7727,11 +7728,15 @@
+ 
+ 	kr = task_get_task_access_port(proc_task(p), &port);
+ 	if (g0345d_signature_pid1) {
+ 		g0345d_userland_stage(0xe6U, (uint64_t)((uint32_t)kr));
+ 	}
+-	if (KERN_SUCCESS != kr || !IPC_PORT_VALID(port)) {
++	g0345d_task_access_valid = (KERN_SUCCESS == kr && IPC_PORT_VALID(port));
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xedU, (uint64_t)(g0345d_task_access_valid ? 1U : 0U));
++	}
++	if (KERN_SUCCESS != kr || !g0345d_task_access_valid) {
+ 		error = 0;
+ 		if (require_success) {
+ 			KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+ 			    proc_getpid(p), OS_REASON_CODESIGNING, CODESIGNING_EXIT_REASON_TASK_ACCESS_PORT, 0, 0);
+ 			signature_failure_reason = os_reason_create(OS_REASON_CODESIGNING, CODESIGNING_EXIT_REASON_TASK_ACCESS_PORT);
+@@ -7746,10 +7751,13 @@
+ 	 * fail, or it may error out with different error code in an
+ 	 * event of mig failure (e.g. process was signalled during the
+ 	 * rpc call, taskgated died, mig server died etc.).
+ 	 */
+ 
++	if (g0345d_signature_pid1) {
++		g0345d_userland_stage(0xeeU, (uint64_t)(1U));
++	}
+ 	kr = __EXEC_WAITING_ON_TASKGATED_CODE_SIGNATURE_UPCALL__(port, proc_getpid(p));
+ 	if (g0345d_signature_pid1) {
+ 		g0345d_userland_stage(0xe7U, (uint64_t)((uint32_t)kr));
+ 	}
+ 	switch (kr) {
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -212,11 +212,11 @@
+ 	if (!valid) {
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V63", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V64", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+ g0345d_trace(const char *label)
+@@ -1707,11 +1707,11 @@
+ 
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V63 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V64 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }

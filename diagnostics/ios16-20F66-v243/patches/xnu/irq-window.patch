@@ -1,0 +1,168 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V86", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V87", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V86 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V87 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -327,7 +327,7 @@
+ 	g0345d_gic_value("LATE N", os_atomic_load(&g0345d_fault_seen, relaxed), 39);
+ 	return g0345d_return_marker_address();
+ }
+-void sleh_irq(arm_saved_state_t *);
++/*V87_BEGIN*/static uint32_t g0345d_irq_window_begin(arm_saved_state_t *, uint64_t); static void g0345d_irq_window_end(uint32_t);/*V87_END*/void sleh_irq(arm_saved_state_t *);
+ void sleh_fiq(arm_saved_state_t *);
+ void sleh_serror(arm_context_t *context, uint32_t esr, vm_offset_t far);
+ void sleh_invalid_stack(arm_context_t *context, uint32_t esr, vm_offset_t far) __dead2;
+@@ -2076,10 +2076,10 @@
+ #endif
+ 	uint64_t iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
+ 	__builtin_arm_isb(ISB_SY);
+-	uint32_t intid = (uint32_t)iar & 0xFFFFFFU;/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_iar(iar); }/*V85_END*/
++	uint32_t intid = (uint32_t)iar & 0xFFFFFFU;/*V87_BEGIN*/ uint32_t irq_window = g0345d_irq_window_begin(state, iar);/*V87_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_iar(iar); }/*V85_END*/
+ 	/* Only 1020..1023 are special IDs; >=8192 may be an actual LPI. */
+ 	if (intid >= 1020U && intid <= 1023U) {
+-		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_end(0xf0U); } /*V85_END*/return;
++/*V87_BEGIN*/		g0345d_irq_window_end(irq_window);/*V87_END*/		/*V85_BEGIN*/if (irq_probe) { g0345d_irq_probe_end(0xf0U); } /*V85_END*/return;
+ 	}
+ 	static unsigned int first_irq, first_timer;
+ 	if (!first_irq) {
+@@ -2119,7 +2119,7 @@
+ 		g0345d_trace("V35 timer IRQ EOI returned");
+ 	}
+ 	entropy_collect();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x40U); }/*V85_END*/
+-	sleh_interrupt_handler_epilogue();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x50U); }/*V85_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_end(0x60U); }/*V85_END*/
++	sleh_interrupt_handler_epilogue();/*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_stage(0x50U); }/*V85_END*//*V85_BEGIN*/ if (irq_probe) { g0345d_irq_probe_end(0x60U); }/*V85_END*//*V87_BEGIN*/ g0345d_irq_window_end(irq_window);/*V87_END*/
+ #if MACH_ASSERT
+ 	if (preemption_level != sleh_get_preemption_level()) {
+ 		panic("G0345D: IRQ changed preemption level");
+@@ -2389,11 +2389,11 @@
+  * No per-count rearm, reset, saved-state/user-memory/IRQ/VM policy write.
+  */
+ uint64_t g0345d_after_sp_armed;
+-static uint32_t g0345d_next_entry_seen;/*V86_BEGIN*/static void g0345d_post_irq_entry_probe(arm_saved_state_t *, uint64_t);/*V86_END*/
++static uint32_t g0345d_next_entry_seen;
+ void g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler);
+ __attribute__((noinline)) void
+ g0345d_next_entry_probe(arm_saved_state_t *state, uint64_t handler)
+-{/*V86_BEGIN*/ g0345d_post_irq_entry_probe(state, handler);/*V86_END*/
++{
+ 	if (os_atomic_load(&g0345d_after_sp_armed, acquire) !=
+ 	    (uint64_t)(uintptr_t)&g0345d_after_sp_armed ||
+ 	    !os_atomic_load(&g0345d_post_fault_ready, acquire) ||
+@@ -2496,31 +2496,74 @@
+     }
+ }
+ 
+-/* V86: first matching saved-EL0 entry after selected IRQ late-phase claim.
+- * Reuse diagnostic next_entry_seen monotonically:0 initial,1 POST8 claimed,
+- * 2 POSTIRQ claimed. No reset or native exception-control dependency.
+- * Phase4 is published before late drawing. Saved-state pointer is non-owning;
+- * missing capture never proves ERET failure, and IRQ ESR/FAR may be stale.
++/* V87: at most 64 matching saved-EL0 IRQs after the selected late phase.
++ * Reuse the native IAR read. No acknowledge, timer, user-state or VM writes.
++ * Non-blocking diagnostic claim; nested/unrelated entries never wait.
++ * Draw only at n=1, first different sampled PC, and n=64. Capture timer
++ * values before drawing. GAP includes return/entry/probe overhead and is not
++ * a userspace instruction count or an interrupt-rate measurement.
+  */
++static uint32_t g0345d_irq_window_busy;
++static struct {
++    uint32_t count, draw, change_seen;
++    uint64_t first_pc, last_pc, changed_pc, psr, iar;
++    uint64_t previous_end, gap, pre_ctl, pre_tval, pre_cval;
++} g0345d_irq_window;
++__attribute__((noinline)) static uint32_t
++g0345d_irq_window_begin(arm_saved_state_t *state, uint64_t iar)
++{
++    if (os_atomic_load(&g0345d_irq_progress_phase, acquire) != 4U || state == NULL ||
++        os_atomic_load(&g0345d_irq_selected_state, acquire) != (uint64_t)(uintptr_t)state ||
++        !g0345d_post_fault_context(state) ||
++        os_atomic_load(&g0345d_irq_window.count, relaxed) >= 64U ||
++        !os_atomic_cmpxchg(&g0345d_irq_window_busy, 0U, 1U, acquire)) { return 0; }
++    uint32_t n = os_atomic_load(&g0345d_irq_window.count, relaxed);
++    if (n >= 64U) { os_atomic_store(&g0345d_irq_window_busy, 0U, release); return 0; }
++    n++;
++    os_atomic_store(&g0345d_irq_window.count, n, relaxed);
++    const uint64_t pc = get_saved_state_pc(state);
++    const uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
++    if (n == 1U) { g0345d_irq_window.first_pc = pc; }
++    const uint32_t changed = pc != g0345d_irq_window.first_pc && !g0345d_irq_window.change_seen;
++    if (changed) { g0345d_irq_window.changed_pc = pc; g0345d_irq_window.change_seen = 1U; }
++    g0345d_irq_window.draw = n == 1U || n == 64U || changed;
++    if (g0345d_irq_window.draw) {
++        g0345d_irq_window.last_pc = pc;
++        g0345d_irq_window.psr = get_saved_state_cpsr(state);
++        g0345d_irq_window.iar = iar;
++        g0345d_irq_window.gap = g0345d_irq_window.previous_end ? now - g0345d_irq_window.previous_end : 0;
++        g0345d_irq_window.pre_ctl = __builtin_arm_rsr64("CNTV_CTL_EL0");
++        g0345d_irq_window.pre_tval = __builtin_arm_rsr64("CNTV_TVAL_EL0") & 0xffffffffULL;
++        g0345d_irq_window.pre_cval = __builtin_arm_rsr64("CNTV_CVAL_EL0");
++    }
++    return n;
++}
+ __attribute__((noinline)) static void
+-g0345d_post_irq_entry_probe(arm_saved_state_t *state, uint64_t handler)
+-{
+-    if (os_atomic_load(&g0345d_irq_progress_phase, acquire) != 4U ||
+-        os_atomic_load(&g0345d_next_entry_seen, relaxed) != 1U || state == NULL ||
+-        os_atomic_load(&g0345d_irq_selected_state, acquire) != (uint64_t)(uintptr_t)state ||
+-        !g0345d_post_fault_context(state)) { return; }
+-    const uint32_t fault_n = os_atomic_load(&g0345d_fault_seen, relaxed);
+-    if (fault_n < 8U || !os_atomic_cmpxchg(&g0345d_next_entry_seen, 1U, 2U, relaxed)) { return; }
+-    const uint64_t pc = get_saved_state_pc(state);
+-    const uint64_t psr = get_saved_state_cpsr(state);
+-    const uint64_t sp = get_saved_state_sp(state);
+-    const uint64_t esr = get_saved_state_esr(state);
+-    const uint64_t far = get_saved_state_far(state);
+-    g0345d_gic_value("POSTIRQ FLEH", handler, 14);
+-    g0345d_gic_value("POSTIRQ PC", pc, 15);
+-    g0345d_gic_value("POSTIRQ PSR", psr, 17);
+-    g0345d_gic_value("POSTIRQ SP", sp, 18);
+-    g0345d_gic_value("POSTIRQ ESR", esr, 1);
+-    g0345d_gic_value("POSTIRQ FAR", far, 37);
+-    g0345d_gic_value("POSTIRQ DONE", fault_n, 36);
+-}
++g0345d_irq_window_end(uint32_t token)
++{
++    if (!token) { return; }
++    if (g0345d_irq_window.draw) {
++        const uint64_t ctl = __builtin_arm_rsr64("CNTV_CTL_EL0");
++        const uint64_t tval = __builtin_arm_rsr64("CNTV_TVAL_EL0") & 0xffffffffULL;
++        const uint64_t cval = __builtin_arm_rsr64("CNTV_CVAL_EL0");
++        const uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
++        const uint64_t frequency = __builtin_arm_rsr64("CNTFRQ_EL0");
++        g0345d_gic_value("WIN FIRSTPC", g0345d_irq_window.first_pc, 14);
++        g0345d_gic_value("WIN LASTPC", g0345d_irq_window.last_pc, 15);
++        g0345d_gic_value("WIN IRQ N", token, 16);
++        g0345d_gic_value("WIN PSR", g0345d_irq_window.psr, 17);
++        g0345d_gic_value("WIN PRECTL", g0345d_irq_window.pre_ctl, 18);
++        g0345d_gic_value("WIN IAR", g0345d_irq_window.iar, 19);
++        g0345d_gic_value("WIN POSTCTL", ctl, 1);
++        g0345d_gic_value("WIN PRETVAL", g0345d_irq_window.pre_tval, 30);
++        g0345d_gic_value("WIN POSTTVAL", tval, 31);
++        g0345d_gic_value("WIN CHGPC", g0345d_irq_window.changed_pc, 32);
++        g0345d_gic_value("WIN PRECVAL", g0345d_irq_window.pre_cval, 33);
++        g0345d_gic_value("WIN POSTCVAL", cval, 34);
++        g0345d_gic_value("WIN CNTFRQ", frequency, 35);
++        g0345d_gic_value("WIN GAP", g0345d_irq_window.gap, 36);
++        g0345d_gic_value("WIN POSTVCT", now, 37);
++    }
++    g0345d_irq_window.previous_end = __builtin_arm_rsr64("CNTVCT_EL0");
++    os_atomic_store(&g0345d_irq_window_busy, 0U, release);
++}

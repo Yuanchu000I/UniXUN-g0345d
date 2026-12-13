@@ -1,0 +1,114 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1961,7 +1961,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D XNU V170 CRYPTO", 0);
++		g0345d_batch_cell("G0345D XNU V171 MACF", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -950,10 +950,14 @@
+ 
+ #if CONFIG_MACF
+ 	kernel_bootstrap_log("mac_policy_initmach");
++	V169("MAC INITMACH ENTER", 26);
+ 	mac_policy_initmach();
++	V169("MAC INITMACH RETURN", 27);
+ #if CONFIG_VNGUARD
+ 	kernel_bootstrap_log("vnguard_policy_init");
++	V169("VNGUARD INIT ENTER", 28);
+ 	vnguard_policy_init();
++	V169("VNGUARD INIT RETURN", 29);
+ #endif
+ #endif
+ 
+--- a/libsa/bootstrap.cpp
++++ b/libsa/bootstrap.cpp
+@@ -501,6 +501,11 @@
+ *********************************************************************/
+ #define COM_APPLE  "com.apple."
+ 
++#if defined(__arm64__) && defined(MSM8996)
++extern "C" void g0345d_batch_cell(const char *, unsigned int);
++extern "C" void g0345d_gic_value(const char *, uint64_t, unsigned int);
++#endif
++
+ void
+ KLDBootstrap::loadSecurityExtensions(void)
+ {
+@@ -548,8 +553,17 @@
+ 			    kOSKextLogStepLevel |
+ 			    kOSKextLogLoadFlag,
+ 			    "Loading security extension %s.", bundleID->getCStringNoCopy());
++#if defined(__arm64__) && defined(MSM8996)
++			const char *sec_name = bundleID->getCStringNoCopy();
++			const char *short_name = strrchr(sec_name, '.');
++			g0345d_batch_cell(short_name ? short_name + 1 : sec_name, 30U);
++			OSReturn sec_rc = OSKext::loadKextWithIdentifier(bundleID->getCStringNoCopy(),
++			    /* allowDefer */ false);
++			g0345d_gic_value("SEC RC", (uint32_t)sec_rc, 31U);
++#else
+ 			OSKext::loadKextWithIdentifier(bundleID->getCStringNoCopy(),
+ 			    /* allowDefer */ false);
++#endif
+ 		}
+ 	}
+ 
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -73,6 +73,11 @@
+ 
+ #include <libkern/OSKextLibPrivate.h>
+ #include <libkern/c++/OSKext.h>
++
++#if defined(__arm64__) && defined(MSM8996)
++extern "C" void g0345d_batch_cell(const char *, unsigned int);
++extern "C" void g0345d_gic_value(const char *, uint64_t, unsigned int);
++#endif
+ 
+ #if CONFIG_MACF
+ extern "C" int mac_late;
+@@ -8205,6 +8210,9 @@
+ 	kern_return_t                       (* startfunc)(kmod_info_t *, void *);
+ 	unsigned int                        i, count;
+ 	void                              * kmodStartData = NULL;
++#if defined(__arm64__) && defined(MSM8996)
++	bool                                is_sec_ext = (getPropertyForHostArch(kAppleSecurityExtensionKey) == kOSBooleanTrue);
++#endif
+ 
+ 	if (isStarted() || isInterface() || isKernelComponent()) {
+ 		result = kOSReturnSuccess;
+@@ -8286,9 +8294,29 @@
+ 
+ 	// Drop a log message so logd can grab the needed information to decode this kext
+ 	OSKextLogKextInfo(this, kmod_info->address, kmod_info->size, firehose_tracepoint_code_load);
++#if defined(__arm64__) && defined(MSM8996)
++	if (is_sec_ext) {
++		g0345d_batch_cell("SEC CPP ENTER", 32U);
++	}
++#endif
+ 	result = OSRuntimeInitializeCPP(this);
++#if defined(__arm64__) && defined(MSM8996)
++	if (is_sec_ext) {
++		g0345d_gic_value("SEC CPP RC", (uint32_t)result, 32U);
++	}
++#endif
+ 	if (result == KERN_SUCCESS) {
++#if defined(__arm64__) && defined(MSM8996)
++		if (is_sec_ext) {
++			g0345d_batch_cell("SEC START ENTER", 33U);
++		}
++#endif
+ 		result = startfunc(kmod_info, kmodStartData);
++#if defined(__arm64__) && defined(MSM8996)
++		if (is_sec_ext) {
++			g0345d_gic_value("SEC START RC", (uint32_t)result, 33U);
++		}
++#endif
+ 	}
+ 
+ 	/* An explicitly linked security initializer must run with its real

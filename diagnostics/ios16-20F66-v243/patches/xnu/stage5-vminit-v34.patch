@@ -1,0 +1,685 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V33", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V34", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1592,3 +1592,238 @@
+ 
+ 	cpu_idle_exit(TRUE);
+ }
++
++/* G0345D V34: diagnostic-only two-column batch display, rows 0..639. */
++void g0345d_batch_cell(const char *label, unsigned int cell);
++unsigned int g0345d_batch_display_init(void);
++static unsigned int g0345d_batch_ready;
++
++__attribute__((noinline)) void
++g0345d_batch_cell(const char *label, unsigned int cell)
++{
++	if (!g0345d_batch_ready || label == NULL || cell >= 40U) {
++		return;
++	}
++	unsigned int row = (cell / 2U) * 32U;
++	unsigned int left = (cell & 1U) * 540U;
++	unsigned int ended = 0;
++	for (unsigned int col = 0; col < 33U; col++) {
++		unsigned char c = ' ';
++		if (!ended) {
++			c = (unsigned char)label[col];
++			if (c == 0 || c == '\n' || c == '\r') {
++				ended = 1;
++				c = ' ';
++			} else if (c < 32U || c > 126U) {
++				c = '?';
++			}
++		}
++		const unsigned char *glyph = &iso_font[(unsigned int)c * 16U];
++		for (unsigned int gy = 0; gy < 16U; gy++) {
++			for (unsigned int gx = 0; gx < 8U; gx++) {
++				unsigned char v = ((glyph[gy] >> gx) & 1U) ? 255U : 0U;
++				for (unsigned int sy = 0; sy < 2U; sy++) {
++					for (unsigned int sx = 0; sx < 2U; sx++) {
++						unsigned int x = left + col * 16U + gx * 2U + sx;
++						unsigned int y = row + gy * 2U + sy;
++						volatile unsigned char *pixel = (volatile unsigned char *)(G0345D_CON_BASE +
++						    (unsigned long)y * 3240U + (unsigned long)x * 3U);
++						pixel[0] = v; pixel[1] = v; pixel[2] = v;
++					}
++				}
++			}
++		}
++	}
++	unsigned long start = (G0345D_CON_BASE + (unsigned long)row * 3240U) & ~63UL;
++	unsigned long end = G0345D_CON_BASE + (unsigned long)(row + 32U) * 3240U;
++	for (; start < end; start += 64U) {
++		__asm__ volatile("dc civac, %0" :: "r"(start) : "memory");
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++__attribute__((noinline)) unsigned int
++g0345d_batch_display_init(void)
++{
++	g0345d_batch_ready = 0;
++	unsigned long saved_par;
++	__asm__ volatile("mrs %0, par_el1" : "=r"(saved_par));
++	unsigned long first = G0345D_CON_BASE & ~4095UL;
++	unsigned long end = G0345D_CON_BASE + 640UL * 3240UL;
++	unsigned int valid = 1;
++	for (unsigned long va = first; va < end; va += 4096UL) {
++		unsigned long par;
++		__asm__ volatile("at s1e1w, %1\n\tisb\n\tmrs %0, par_el1"
++		    : "=r"(par) : "r"(va) : "memory");
++		if ((par & 1UL) || (par & 0x0000fffffffff000UL) !=
++		    ((va - G0345D_CON_BASE + G0345D_CON_PA) & ~4095UL)) {
++			valid = 0;
++			break;
++		}
++	}
++	__asm__ volatile("msr par_el1, %0\n\tisb" :: "r"(saved_par) : "memory");
++	if (!valid) {
++		return 0;
++	}
++	/* Clear only the newly validated diagnostic region; historical stripes
++	 * in these rows are intentionally replaced by the persistent result grid. */
++	volatile unsigned char *pixels = (volatile unsigned char *)G0345D_CON_BASE;
++	for (unsigned long n = 0; n < 640UL * 3240UL; n++) {
++		pixels[n] = 0;
++	}
++	for (unsigned long va = first; va < end; va += 64UL) {
++		__asm__ volatile("dc civac, %0" :: "r"(va) : "memory");
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	g0345d_batch_ready = 1;
++	return 1;
++}
++
++/* G0345D V34 diagnostic batch. No normal initialization after this call. */
++#if HAS_GIC_V3
++struct g0345d_batch_result {
++	uint64_t status, value, esr, elr, far, expected_pc;
++};
++extern void g0345d_batch_probe(struct g0345d_batch_result *, uint64_t, uint64_t);
++extern unsigned int g0345d_batch_display_init(void);
++extern void g0345d_batch_cell(const char *, unsigned int);
++static struct g0345d_batch_result g0345d_batch_results[28];
++static const struct {
++	const char *label;
++	unsigned int selector;
++	int dependency;
++	unsigned int region;
++	unsigned int offset;
++	unsigned int write;
++} g0345d_batch_tests[28] = {
++	{"SRE R", 0U, -1, 0U, 0x0U, 0U},
++	{"SRE W", 1U, 0, 0U, 0x0U, 1U},
++	{"BPR1 R", 2U, -1, 0U, 0x0U, 0U},
++	{"BPR1 W", 3U, 2, 0U, 0x0U, 1U},
++	{"PMR R", 4U, -1, 0U, 0x0U, 0U},
++	{"PMR W", 5U, 4, 0U, 0x0U, 1U},
++	{"CTLR R", 6U, -1, 0U, 0x0U, 0U},
++	{"CTLR W", 7U, 6, 0U, 0x0U, 1U},
++	{"GRP1 R", 8U, -1, 0U, 0x0U, 0U},
++	{"GRP1 W", 9U, 8, 0U, 0x0U, 1U},
++	{"HPPIR1 R", 10U, -1, 0U, 0x0U, 0U},
++	{"RPR R", 11U, -1, 0U, 0x0U, 0U},
++	{"PFR0 R", 14U, -1, 0U, 0x0U, 0U},
++	{"GICD CTLR", 12U, -1, 1U, 0x0U, 0U},
++	{"GICD TYPER", 12U, -1, 1U, 0x4U, 0U},
++	{"GICD IIDR", 12U, -1, 1U, 0x8U, 0U},
++	{"GICR CTLR", 12U, -1, 2U, 0x0U, 0U},
++	{"GICR TYPER", 13U, -1, 2U, 0x8U, 0U},
++	{"IGROUPR", 12U, -1, 2U, 0x10080U, 0U},
++	{"IGRPMODR", 12U, -1, 2U, 0x10d00U, 0U},
++	{"ISENABLER", 12U, -1, 2U, 0x10100U, 0U},
++	{"PRIORITY27", 12U, -1, 2U, 0x10418U, 0U},
++	{"CONFIG27", 12U, -1, 2U, 0x10c04U, 0U},
++	{"GRP0 R", 15U, -1, 0U, 0x0U, 0U},
++	{"GRP0 W", 16U, 23, 0U, 0x0U, 1U},
++	{"HPPIR0 R", 17U, -1, 0U, 0x0U, 0U},
++	{"BPR0 R", 18U, -1, 0U, 0x0U, 0U},
++	{"BPR0 W0", 19U, -1, 0U, 0x0U, 1U},
++};
++
++static char *
++g0345d_batch_text(char *p, const char *s)
++{
++	while (*s) { *p++ = *s++; }
++	return p;
++}
++
++static char *
++g0345d_batch_hex(char *p, uint64_t value)
++{
++	const char *digits = "0123456789ABCDEF";
++	for (unsigned int n = 0; n < 16U; n++) {
++		*p++ = digits[(value >> (60U - 4U * n)) & 15U];
++	}
++	return p;
++}
++
++static void
++g0345d_batch_number(const char *label, uint64_t value, unsigned int cell)
++{
++	char line[34];
++	char *end = g0345d_batch_text(line, label);
++	end = g0345d_batch_hex(end, value);
++	*end = 0;
++	g0345d_batch_cell(line, cell);
++}
++
++void g0345d_batch_run(vm_offset_t distributor, vm_offset_t redistributor);
++
++__attribute__((noreturn, noinline)) void
++g0345d_batch_run(vm_offset_t distributor, vm_offset_t redistributor)
++{
++	uint64_t level = __builtin_arm_rsr64("CurrentEL");
++	uint64_t old_daif = __builtin_arm_rsr64("DAIF");
++	uint64_t old_vbar = __builtin_arm_rsr64("VBAR_EL1");
++	__asm__ volatile("msr daifset, #15" ::: "memory");
++	if (level != 4U || !g0345d_batch_display_init()) {
++		g0345d_trace("V34 batch display or EL check failed");
++		for (;;) { __asm__ volatile("wfe" ::: "memory"); }
++	}
++	g0345d_batch_cell("G0345D IOS16.5 V34 BATCH", 0U);
++	g0345d_batch_number("EL ", level, 2U);
++	g0345d_batch_number("DAIF ", old_daif, 3U);
++	g0345d_batch_number("VBAR ", old_vbar, 36U);
++	unsigned int traps = 0, passed = 0, skipped = 0;
++	for (unsigned int n = 0; n < 28U; n++) {
++		struct g0345d_batch_result *r = &g0345d_batch_results[n];
++		char line[34];
++		char *end = line;
++		*end++ = '0' + n / 10U; *end++ = '0' + n % 10U; *end++ = ' ';
++		end = g0345d_batch_text(end, g0345d_batch_tests[n].label);
++		*end = 0;
++		g0345d_batch_cell(line, 1U);
++		uint64_t operand = 0;
++		int dependency = g0345d_batch_tests[n].dependency;
++		if (dependency >= 0 && g0345d_batch_results[dependency].status != 0U) {
++			r->status = 3U;
++			skipped++;
++		} else {
++			if (dependency >= 0) {
++				operand = g0345d_batch_results[dependency].value;
++			} else if (g0345d_batch_tests[n].region == 1U) {
++				operand = distributor + g0345d_batch_tests[n].offset;
++			} else if (g0345d_batch_tests[n].region == 2U) {
++				operand = redistributor + g0345d_batch_tests[n].offset;
++			}
++			g0345d_batch_probe(r, g0345d_batch_tests[n].selector, operand);
++			if (r->status == 0U) {
++				passed++;
++				if (g0345d_batch_tests[n].write) { r->value = operand; }
++			} else if (r->status == 1U) {
++				traps++;
++			}
++		}
++		end = g0345d_batch_text(end, r->status == 0U ? " O " :
++		    r->status == 1U ? " T " : r->status == 3U ? " S " : " U ");
++		end = g0345d_batch_hex(end, r->status == 0U ? r->value : r->esr);
++		*end = 0;
++		g0345d_batch_cell(line, 4U + n);
++		if (r->status == 1U || r->status == 2U) {
++			g0345d_batch_number("ELR ", r->elr, 34U);
++			g0345d_batch_number("FAR ", r->far, 35U);
++		}
++		if (r->status == 2U) {
++			g0345d_batch_cell("UNEXPECTED - STOPPED", 1U);
++			for (;;) { __asm__ volatile("wfe" ::: "memory"); }
++		}
++	}
++	char summary[34];
++	char *end = g0345d_batch_text(summary, "OK ");
++	*end++ = '0' + passed / 10U; *end++ = '0' + passed % 10U;
++	end = g0345d_batch_text(end, " TRAP ");
++	*end++ = '0' + traps / 10U; *end++ = '0' + traps % 10U;
++	end = g0345d_batch_text(end, " SKIP ");
++	*end++ = '0' + skipped / 10U; *end++ = '0' + skipped % 10U; *end = 0;
++	g0345d_batch_cell(summary, 38U);
++	g0345d_batch_cell("DONE - DIAGNOSTIC ONLY", 1U);
++	g0345d_batch_cell("O=VALUE T=ESR S=SKIP U=STOP", 39U);
++	for (;;) { __asm__ volatile("wfe" ::: "memory"); }
++}
++#endif /* HAS_GIC_V3 */
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -1600,3 +1600,414 @@
+ //#include	"globals_asm.h"
+ 
+ /* vim: set ts=4: */
++
++/* G0345D V34 isolated batch-test vectors. Normal vectors are unchanged.
++ * x0=result, x1=selector, x2=operand. Only fixed sites below may recover.
++ * No C call while VBAR is replaced. All tests run with DAIF masked.
++ */
++.text
++.p2align 11
++.globl EXT(g0345d_batch_vectors)
++LEXT(g0345d_batch_vectors)
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++	b Lg0345d_batch_exception
++	.space 124
++.p2align 2
++.globl EXT(g0345d_batch_probe)
++LEXT(g0345d_batch_probe)
++	stp x29, x30, [sp, #-80]!
++	stp x19, x20, [sp, #16]
++	stp x21, x22, [sp, #32]
++	stp x23, x24, [sp, #48]
++	stp x25, x26, [sp, #64]
++	mrs x19, VBAR_EL1
++	mrs x20, DAIF
++	mrs x21, ELR_EL1
++	mrs x22, SPSR_EL1
++	mrs x23, ESR_EL1
++	mrs x24, FAR_EL1
++	mrs x25, NZCV
++	msr DAIFSet, #15
++	stp xzr, xzr, [x0]
++	stp xzr, xzr, [x0, #16]
++	stp xzr, xzr, [x0, #32]
++	mov x8, #0
++	cmp x1, #0
++	b.eq Lg0345d_batch_case0
++	cmp x1, #1
++	b.eq Lg0345d_batch_case1
++	cmp x1, #2
++	b.eq Lg0345d_batch_case2
++	cmp x1, #3
++	b.eq Lg0345d_batch_case3
++	cmp x1, #4
++	b.eq Lg0345d_batch_case4
++	cmp x1, #5
++	b.eq Lg0345d_batch_case5
++	cmp x1, #6
++	b.eq Lg0345d_batch_case6
++	cmp x1, #7
++	b.eq Lg0345d_batch_case7
++	cmp x1, #8
++	b.eq Lg0345d_batch_case8
++	cmp x1, #9
++	b.eq Lg0345d_batch_case9
++	cmp x1, #10
++	b.eq Lg0345d_batch_case10
++	cmp x1, #11
++	b.eq Lg0345d_batch_case11
++	cmp x1, #12
++	b.eq Lg0345d_batch_case12
++	cmp x1, #13
++	b.eq Lg0345d_batch_case13
++	cmp x1, #14
++	b.eq Lg0345d_batch_case14
++	cmp x1, #15
++	b.eq Lg0345d_batch_case15
++	cmp x1, #16
++	b.eq Lg0345d_batch_case16
++	cmp x1, #17
++	b.eq Lg0345d_batch_case17
++	cmp x1, #18
++	b.eq Lg0345d_batch_case18
++	cmp x1, #19
++	b.eq Lg0345d_batch_case19
++	mov x9, #2
++	str x9, [x0]
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case0:
++	adrp x6, _g0345d_batch_site0@page
++	add x6, x6, _g0345d_batch_site0@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site0
++_g0345d_batch_site0:
++	mrs x8, ICC_SRE_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case1:
++	adrp x6, _g0345d_batch_site1@page
++	add x6, x6, _g0345d_batch_site1@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site1
++_g0345d_batch_site1:
++	msr ICC_SRE_EL1, x2
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case2:
++	adrp x6, _g0345d_batch_site2@page
++	add x6, x6, _g0345d_batch_site2@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site2
++_g0345d_batch_site2:
++	mrs x8, ICC_BPR1_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case3:
++	adrp x6, _g0345d_batch_site3@page
++	add x6, x6, _g0345d_batch_site3@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site3
++_g0345d_batch_site3:
++	msr ICC_BPR1_EL1, x2
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case4:
++	adrp x6, _g0345d_batch_site4@page
++	add x6, x6, _g0345d_batch_site4@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site4
++_g0345d_batch_site4:
++	mrs x8, ICC_PMR_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case5:
++	adrp x6, _g0345d_batch_site5@page
++	add x6, x6, _g0345d_batch_site5@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site5
++_g0345d_batch_site5:
++	msr ICC_PMR_EL1, x2
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case6:
++	adrp x6, _g0345d_batch_site6@page
++	add x6, x6, _g0345d_batch_site6@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site6
++_g0345d_batch_site6:
++	mrs x8, ICC_CTLR_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case7:
++	adrp x6, _g0345d_batch_site7@page
++	add x6, x6, _g0345d_batch_site7@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site7
++_g0345d_batch_site7:
++	msr ICC_CTLR_EL1, x2
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case8:
++	adrp x6, _g0345d_batch_site8@page
++	add x6, x6, _g0345d_batch_site8@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site8
++_g0345d_batch_site8:
++	mrs x8, ICC_IGRPEN1_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case9:
++	adrp x6, _g0345d_batch_site9@page
++	add x6, x6, _g0345d_batch_site9@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site9
++_g0345d_batch_site9:
++	msr ICC_IGRPEN1_EL1, x2
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case10:
++	adrp x6, _g0345d_batch_site10@page
++	add x6, x6, _g0345d_batch_site10@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site10
++_g0345d_batch_site10:
++	mrs x8, ICC_HPPIR1_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case11:
++	adrp x6, _g0345d_batch_site11@page
++	add x6, x6, _g0345d_batch_site11@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site11
++_g0345d_batch_site11:
++	mrs x8, ICC_RPR_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case12:
++	adrp x6, _g0345d_batch_site12@page
++	add x6, x6, _g0345d_batch_site12@pageoff
++	str x6, [x0, #40]
++	mov x7, #37
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site12
++_g0345d_batch_site12:
++	ldr w8, [x2]
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case13:
++	adrp x6, _g0345d_batch_site13@page
++	add x6, x6, _g0345d_batch_site13@pageoff
++	str x6, [x0, #40]
++	mov x7, #37
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site13
++_g0345d_batch_site13:
++	ldr x8, [x2]
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case14:
++	adrp x6, _g0345d_batch_site14@page
++	add x6, x6, _g0345d_batch_site14@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site14
++_g0345d_batch_site14:
++	mrs x8, ID_AA64PFR0_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case15:
++	adrp x6, _g0345d_batch_site15@page
++	add x6, x6, _g0345d_batch_site15@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site15
++_g0345d_batch_site15:
++	mrs x8, ICC_IGRPEN0_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case16:
++	adrp x6, _g0345d_batch_site16@page
++	add x6, x6, _g0345d_batch_site16@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site16
++_g0345d_batch_site16:
++	msr ICC_IGRPEN0_EL1, x2
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case17:
++	adrp x6, _g0345d_batch_site17@page
++	add x6, x6, _g0345d_batch_site17@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site17
++_g0345d_batch_site17:
++	mrs x8, ICC_HPPIR0_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case18:
++	adrp x6, _g0345d_batch_site18@page
++	add x6, x6, _g0345d_batch_site18@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site18
++_g0345d_batch_site18:
++	mrs x8, ICC_BPR0_EL1
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_case19:
++	adrp x6, _g0345d_batch_site19@page
++	add x6, x6, _g0345d_batch_site19@pageoff
++	str x6, [x0, #40]
++	mov x7, #0
++	adrp x9, EXT(g0345d_batch_vectors)@page
++	add x9, x9, EXT(g0345d_batch_vectors)@pageoff
++	msr VBAR_EL1, x9
++	isb
++.globl _g0345d_batch_site19
++_g0345d_batch_site19:
++	msr ICC_BPR0_EL1, x2
++	b Lg0345d_batch_cleanup
++Lg0345d_batch_cleanup:
++	str x8, [x0, #8]
++	msr VBAR_EL1, x19
++	isb
++	msr ELR_EL1, x21
++	msr SPSR_EL1, x22
++	msr ESR_EL1, x23
++	msr FAR_EL1, x24
++	msr NZCV, x25
++	msr DAIF, x20
++	ldp x19, x20, [sp, #16]
++	ldp x21, x22, [sp, #32]
++	ldp x23, x24, [sp, #48]
++	ldp x25, x26, [sp, #64]
++	ldp x29, x30, [sp], #80
++	ret
++Lg0345d_batch_exception:
++	mrs x10, ESR_EL1
++	mrs x11, ELR_EL1
++	mrs x12, FAR_EL1
++	stp x10, x11, [x0, #16]
++	str x12, [x0, #32]
++	cmp x11, x6
++	b.ne Lg0345d_batch_unexpected
++	ubfx x12, x10, #26, #6
++	cmp x7, #0x25
++	b.eq Lg0345d_batch_check_abort
++	cbz x12, Lg0345d_batch_expected
++	cmp x12, #0x18
++	b.ne Lg0345d_batch_unexpected
++	b Lg0345d_batch_expected
++Lg0345d_batch_check_abort:
++	cmp x12, #0x25
++	b.ne Lg0345d_batch_unexpected
++Lg0345d_batch_expected:
++	mov x9, #1
++	str x9, [x0]
++	add x11, x11, #4
++	msr ELR_EL1, x11
++	eret
++Lg0345d_batch_unexpected:
++	mov x9, #2
++	str x9, [x0]
++	adrp x11, Lg0345d_batch_cleanup@page
++	add x11, x11, Lg0345d_batch_cleanup@pageoff
++	msr ELR_EL1, x11
++	eret
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -17,6 +17,7 @@
+ #define GICR_WAKE_TIMEOUT_NS (1000000000ULL) // timeout for redistributor wakeup (default 1s)
+ MACHINE_TIMEOUT(gicr_wake_timeout_ns, "gicr-wake-timeout", 0, MACHINE_TIMEOUT_UNIT_NSEC, NULL);
+ 
++extern void g0345d_batch_run(vm_offset_t, vm_offset_t);
+ static vm_offset_t gicd_base;
+ static vm_offset_t gicr_base;
+ static vm_offset_t gicr_size;
+@@ -332,6 +333,7 @@
+ 		panic("G0345D: ICC_SRE_EL1.SRE did not enable");
+ 	}
+ 	g0345d_trace("V33 SRE enabled");
++	g0345d_batch_run(gicd_base, gicr_pe_base);
+ 	g0345d_trace("V33 BPR0 write enter");
+ 	__builtin_arm_wsr64("ICC_BPR0_EL1", 0);
+ 	g0345d_trace("V33 BPR0 write returned");

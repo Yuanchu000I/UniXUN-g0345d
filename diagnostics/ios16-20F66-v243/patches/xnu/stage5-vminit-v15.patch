@@ -1,0 +1,110 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -777,7 +777,53 @@
+ 
+ 	/* Setup debugging output. */
+ 	const unsigned int serial_exists = serial_init();
++	/* Diagnostic serial_return: 16 rows x 540 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #52992\n"
++	    "movk x9, #33604, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #16\n"
++	    "mov w11, #0\n"
++	    "mov w12, #144\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #540\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #1620\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
++	/* Diagnostic kprintf_startup_return: 16 rows x 540 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #54612\n"
++	    "movk x9, #33604, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #16\n"
++	    "mov w11, #255\n"
++	    "mov w12, #224\n"
++	    "mov w13, #0\n"
++	    "2:\n"
++	    "mov x10, #540\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #1620\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	kprintf("kprintf initialized\n");
+ 
+ 	serialmode = 0;
+@@ -818,7 +864,53 @@
+ 		(void)switch_to_serial_console(); /* Switch into serial mode from video console */
+ 		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
+ 	}
++	/* Diagnostic console_before: 16 rows x 540 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #8960\n"
++	    "movk x9, #33611, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #16\n"
++	    "mov w11, #224\n"
++	    "mov w12, #80\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #540\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #1620\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	PE_create_console();
++	/* Diagnostic console_return: 16 rows x 540 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #10580\n"
++	    "movk x9, #33611, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #16\n"
++	    "mov w11, #80\n"
++	    "mov w12, #255\n"
++	    "mov w13, #64\n"
++	    "2:\n"
++	    "mov x10, #540\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #1620\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 	/* setup console output */
+ 	PE_init_printf(FALSE);

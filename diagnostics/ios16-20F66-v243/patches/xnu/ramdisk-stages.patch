@@ -1,0 +1,159 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V91", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V92", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -224,6 +224,102 @@
+ 	if (g0345d_con_ready && label != NULL) {
+ 		g0345d_con_line(label, 384U);
+ 	}
++}
++
++/* V92: read-only snapshots of the loader RAM disk at three boot boundaries.
++ * Run only on the boot CPU, after SecureDTInit and before secondary startup.
++ * Validate the DT range, both translations and the fixture header before reads.
++ * No allocation, display, cache maintenance, or page-table modification.
++ */
++#define G0345D_RD_BYTES 1458176ULL
++#define G0345D_RD_WORD 0xd5140ULL
++static struct {
++    uint64_t base, sides;
++    uint32_t word, status;
++} g0345d_rd_stages[3];
++
++static uint64_t
++g0345d_rd_translation(uint64_t va)
++{
++    uint64_t par;
++    __asm__ volatile("at s1e1r, %1\n\tisb\n\tmrs %0, par_el1"
++        : "=r"(par) : "r"(va) : "memory");
++    return par;
++}
++
++static __attribute__((noinline)) void
++g0345d_rd_capture(boot_args *args, unsigned int stage)
++{
++    if (args == NULL || stage >= 3U || g0345d_rd_stages[stage].status) { return; }
++    g0345d_rd_stages[stage].status = 1U;
++    DTEntry entry = NULL;
++    const void *property = NULL;
++    unsigned int length = 0;
++    if (SecureDTLookupEntry(NULL, "/chosen/memory-map", &entry) != kSuccess ||
++        SecureDTGetProperty(entry, "RAMDisk", &property, &length) != kSuccess ||
++        property == NULL || length != 16U) { return; }
++    /* ADT property values are only guaranteed four-byte alignment. */
++    const unsigned char *raw = (const unsigned char *)property;
++    uint64_t base = 0, bytes = 0;
++    for (unsigned int i = 0; i < 8U; i++) {
++        base |= (uint64_t)raw[i] << (i * 8U);
++        bytes |= (uint64_t)raw[i + 8U] << (i * 8U);
++    }
++    g0345d_rd_stages[stage].base = base;
++    g0345d_rd_stages[stage].status = 2U;
++    if (!base || (base & 4095U) || bytes != G0345D_RD_BYTES ||
++        base < args->physBase || base > UINT64_MAX - bytes ||
++        base + bytes > args->topOfKernelData ||
++        base - args->physBase > args->memSize ||
++        bytes > args->memSize - (base - args->physBase)) { return; }
++    const uint64_t delta = base - args->physBase;
++    if (args->virtBase > UINT64_MAX - delta ||
++        args->virtBase + delta > UINT64_MAX - bytes) { return; }
++    uint64_t va = stage == 2U ? ml_static_ptovirt((vm_offset_t)base) : args->virtBase + delta;
++    if (!va || (va & 4095U) || va > UINT64_MAX - bytes) { return; }
++    g0345d_rd_stages[stage].status = 3U;
++    uint64_t saved_par = __builtin_arm_rsr64("PAR_EL1");
++    uint64_t header_par = g0345d_rd_translation(va);
++    uint64_t word_par = g0345d_rd_translation(va + G0345D_RD_WORD);
++    __builtin_arm_wsr64("PAR_EL1", saved_par);
++    __asm__ volatile("isb" ::: "memory");
++    if ((header_par & 1U) || (word_par & 1U) ||
++        (header_par & 0x0000fffffffff000ULL) != base ||
++        (word_par & 0x0000fffffffff000ULL) != ((base + G0345D_RD_WORD) & ~4095ULL)) { return; }
++    g0345d_rd_stages[stage].status = 4U;
++    const volatile uint64_t *header = (const volatile uint64_t *)(uintptr_t)va;
++    if (header[0] != 0x00544f4f524b344eULL || header[1] != 0x0000000200000001ULL ||
++        header[2] != 4096ULL || header[3] != 525088ULL ||
++        header[4] != 532480ULL || header[5] != 922912ULL) { return; }
++    const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)(va + G0345D_RD_WORD);
++    uint32_t before = words[-1], word = words[0], after = words[1];
++    g0345d_rd_stages[stage].word = word;
++    g0345d_rd_stages[stage].sides = ((uint64_t)before << 32) | after;
++    g0345d_rd_stages[stage].status = 5U;
++}
++
++void g0345d_gic_value(const char *, uint64_t, unsigned int);
++void g0345d_rd_report(void);
++__attribute__((noinline)) void
++g0345d_rd_report(void)
++{
++    uint64_t flags = 0, words[3], sides[3], bases[3];
++    for (unsigned int i = 0; i < 3U; i++) {
++        uint32_t status = g0345d_rd_stages[i].status;
++        flags |= (uint64_t)status << (i * 8U);
++        words[i] = status == 5U ? g0345d_rd_stages[i].word : ~0ULL;
++        sides[i] = status == 5U ? g0345d_rd_stages[i].sides : ~0ULL;
++        bases[i] = g0345d_rd_stages[i].base;
++    }
++    /* Separate identity bits from the three status bytes. */
++    if (bases[0] && bases[0] == bases[1] && bases[0] == bases[2]) { flags |= 1ULL << 24; }
++    g0345d_gic_value("RD EARLY", words[0], 7);
++    g0345d_gic_value("RD PREVM", words[1], 9);
++    g0345d_gic_value("RD POSTVM", words[2], 38);
++    g0345d_gic_value("RD BASE", bases[0], 36);
++    g0345d_gic_value("RD FLAGS", flags, 37);
++    g0345d_gic_value("RD ESIDES", sides[0], 39);
++    g0345d_gic_value("RD VSIDES", sides[2], 8);
+ }
+ 
+ extern void     patch_low_glo(void);
+@@ -562,6 +658,7 @@
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
+ 	PE_init_platform(FALSE, args); /* Get platform expert set up */
++	g0345d_rd_capture(args, 0U);
+ 	/* Diagnostic early_pe_return: retained stores after the preceding operation. */
+ 	__asm__ volatile(
+ 	    "movz x9, #128\n"
+@@ -867,7 +964,9 @@
+ 	    "b.ne 1b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "cc", "memory");
++	g0345d_rd_capture(args, 1U);
+ 	arm_vm_init(xmaxmem, args);
++	g0345d_rd_capture(args, 2U);
+ 	/* Diagnostic vm_caller_return: checked TTBR1 Device alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #55936\n"
+@@ -1709,7 +1808,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V91 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V92 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2651,6 +2651,7 @@
+  * No user access, cache maintenance, page-table or saved-state writes here.
+  */
+ extern void g0345d_md_snapshot(uint64_t values[10]);
++extern void g0345d_rd_report(void);
+ static uint64_t g0345d_undef_pc;
+ 
+ __attribute__((noinline)) static void
+@@ -2686,6 +2687,7 @@
+     g0345d_gic_value("U PHYS", word, 35);
+     g0345d_gic_value("U PREV", before, 36);
+     g0345d_gic_value("U NEXT", after, 37);
++    g0345d_rd_report();
+ }
+ 
+ 

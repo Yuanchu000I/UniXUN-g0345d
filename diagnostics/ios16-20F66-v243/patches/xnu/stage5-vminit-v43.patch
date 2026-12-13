@@ -1,0 +1,40 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V42", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V43", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V42 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V43 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1203,7 +1203,9 @@
+ 	mac_cred_label_associate_user(proc_ucred(p));
+ #endif
+ 
++	g0345d_bsd_step(62U, FALSE);
+ 	vm_init_before_launchd();
++	g0345d_bsd_step(62U, TRUE);
+ 
+ #if CONFIG_XNUPOST
+ 	int result = bsd_list_tests();
+@@ -1215,6 +1217,7 @@
+ 
+ 	bsd_init_kprintf("bsd_do_post - done");
+ 
++	g0345d_bsd_step(63U, FALSE);
+ 	load_init_program(p);
+ 	lock_trace = 1;
+ }

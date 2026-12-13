@@ -1,0 +1,285 @@
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -43,6 +43,16 @@
+ #include <img4/firmware.h>
+ #include <TrustCache/API.h>
+ 
++#if defined(MSM8996)
++extern void g0345d_trace(const char *);
++extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
++#define G0345D_TC_TRACE(label) g0345d_trace(label)
++#define G0345D_TC_VALUE(label, value, cell) g0345d_gic_value(label, (uint64_t)(value), cell)
++#else
++#define G0345D_TC_TRACE(label) ((void)0)
++#define G0345D_TC_VALUE(label, value, cell) ((void)0)
++#endif
++
+ static bool boot_os_tc_loaded = false;
+ static bool boot_app_tc_loaded = false;
+ 
+@@ -248,18 +258,31 @@
+ 	allow_legacy_caches = true;
+ #endif
+ 
++	G0345D_TC_VALUE("IMG4 PTR", (uintptr_t)img4if, 30);
++	G0345D_TC_VALUE("AMFI PTR", (uintptr_t)amfi, 31);
++	G0345D_TC_VALUE("IMG4 VER", img4if ? img4if->i4if_version : 0, 32);
++	G0345D_TC_VALUE("AMFI TC VER", amfi ? amfi->TrustCache.version : 0, 33);
++	G0345D_TC_VALUE("TC STEP", 1, 37);
+ 	/* Image4 interface needs to be available */
+ 	if (img4if == NULL) {
++		G0345D_TC_VALUE("TC FAILURE", 1, 36);
++		G0345D_TC_TRACE("V36 missing Image4 - panic");
+ 		panic("image4 interface not available");
+ 	}
+ 
+ 	/* AMFI interface needs to be available */
+ 	if (amfi == NULL) {
++		G0345D_TC_VALUE("TC FAILURE", 2, 36);
++		G0345D_TC_TRACE("V36 missing AMFI - panic");
+ 		panic("amfi interface not available");
+ 	} else if (amfi->TrustCache.version < 2) {
++		G0345D_TC_VALUE("TC FAILURE", 3, 36);
++		G0345D_TC_TRACE("V36 stale AMFI - panic");
+ 		panic("amfi interface is stale: %u", amfi->TrustCache.version);
+ 	}
+ 
++	G0345D_TC_VALUE("TC STEP", 2, 37);
++	G0345D_TC_TRACE("V36 TC library enter");
+ 	trustCacheInitializeRuntime(
+ 		trust_cache_rt,
+ 		trust_cache_mut_rt,
+@@ -268,8 +291,12 @@
+ 		allow_legacy_caches,
+ 		IMG4_RUNTIME_DEFAULT);
+ 
++	G0345D_TC_TRACE("V36 TC library returned");
++	G0345D_TC_VALUE("TC STEP", 3, 37);
+ 	/* Initialize the read-write lock */
+ 	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
++	G0345D_TC_VALUE("TC STEP", 4, 37);
++	G0345D_TC_TRACE("V36 TC lock returned");
+ }
+ 
+ static kern_return_t
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V35", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V36", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,9 +1709,65 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V35 GROUP1", 0);
+-		g0345d_batch_cell("CONFIG THEN REAL BOOT", 1);
++		g0345d_batch_cell("G0345D IOS16.5 V36 BOOT", 0);
++		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+ }
++
++/* V36: one bootstrap-thread writer, disjoint from first-IRQ cells26..29.
++ * No interrupt masking, mapping change or fabricated earlier progress. */
++void g0345d_boot_step(unsigned int, boolean_t);
++__attribute__((noinline)) void
++g0345d_boot_step(unsigned int stage, boolean_t returned)
++{
++ static uint64_t entered_mask;
++ static uint64_t returned_mask;
++ static const char * const before[] = {
++  "V36 trust runtime enter",
++  "V36 static cache enter",
++  "V36 LOCKDOWN dispatch enter",
++  "V36 kext bootstrap enter",
++  "V36 machine lockdown enter",
++  "V36 IOKit lockdown enter",
++  "V36 VM restrictions enter",
++  "V36 kperf early enter",
++  "V36 BSD init enter",
++  "V36 free early trace enter",
++  "V36 serial keyboard enter",
++  "V36 page local queues enter",
++  "V36 unbind bootstrap enter",
++  "V36 free delayed pages enter",
++  "V36 pageout daemon enter",
++ };
++ static const char * const after[] = {
++  "V36 trust runtime returned",
++  "V36 static cache returned",
++  "V36 LOCKDOWN dispatch returned",
++  "V36 kext bootstrap returned",
++  "V36 machine lockdown returned",
++  "V36 IOKit lockdown returned",
++  "V36 VM restrictions returned",
++  "V36 kperf early returned",
++  "V36 BSD init returned",
++  "V36 free early trace returned",
++  "V36 serial keyboard returned",
++  "V36 page local queues returned",
++  "V36 unbind bootstrap returned",
++  "V36 free delayed pages returned",
++  "V36 pageout daemon returned",
++ };
++ if (stage >= sizeof(before) / sizeof(before[0])) {
++  return;
++ }
++ if (returned) {
++  returned_mask |= 1ULL << stage;
++  g0345d_gic_value("BOOT RETURN", returned_mask, 35);
++  g0345d_trace(after[stage]);
++ } else {
++  entered_mask |= 1ULL << stage;
++  g0345d_gic_value("BOOT ENTER", entered_mask, 34);
++  g0345d_trace(before[stage]);
++ }
++}
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -195,6 +195,9 @@
+ 
+ // libkern/OSKextLib.cpp
+ extern void OSKextRemoveKextBootstrap(void);
++extern void g0345d_boot_step(unsigned int, boolean_t);
++extern void g0345d_gic_value(const char *, uint64_t, unsigned int);
++extern void g0345d_trace(const char *);
+ 
+ void scale_setup(void);
+ extern void bsd_scale_setup(int);
+@@ -414,7 +417,16 @@
+ 		if (cur->subsystem == STARTUP_SUB_KPRINTF) {
+ 			g0345d_trace("V30 KPRINTF callback enter");
+ 		}
++		if (cur->subsystem > STARTUP_SUB_EARLY_BOOT) {
++			g0345d_gic_value("LATE FUNC", (uintptr_t)cur->func, 38);
++			g0345d_gic_value("LATE ENTER", (uintptr_t)(cur - startup_entries) + 1U, 39);
++			g0345d_trace("V36 late callback enter");
++		}
+ 		cur->func(cur->arg);
++		if (cur->subsystem > STARTUP_SUB_EARLY_BOOT) {
++			g0345d_trace("V36 late callback returned");
++			g0345d_gic_value("LATE RETURN", (uintptr_t)(cur - startup_entries) + 1U, 39);
++		}
+ 		if (cur->subsystem == STARTUP_SUB_KPRINTF) {
+ 			g0345d_trace("V30 KPRINTF callback returned");
+ 		}
+@@ -952,13 +964,19 @@
+ 	kernel_bootstrap_log("trust_cache_init");
+ 
+ 	/* Initialize the runtime for the trust cache interface */
++	g0345d_boot_step(0U, FALSE);
+ 	trust_cache_runtime_init();
++	g0345d_boot_step(0U, TRUE);
+ 
+ 	/* Load the static and engineering trust caches */
++	g0345d_boot_step(1U, FALSE);
+ 	load_static_trust_cache();
+-#endif
+-
++	g0345d_boot_step(1U, TRUE);
++#endif
++
++	g0345d_boot_step(2U, FALSE);
+ 	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
++	g0345d_boot_step(2U, TRUE);
+ 
+ 	/*
+ 	 * Get rid of segments used to bootstrap kext loading. This removes
+@@ -967,11 +985,15 @@
+ 	 * the static KVA mappings used for the jettisoned bootstrap segments.
+ 	 */
+ 	kernel_bootstrap_log("OSKextRemoveKextBootstrap");
++	g0345d_boot_step(3U, FALSE);
+ 	OSKextRemoveKextBootstrap();
++	g0345d_boot_step(3U, TRUE);
+ 
+ 	/* No changes to kernel text and rodata beyond this point. */
+ 	kernel_bootstrap_log("machine_lockdown");
++	g0345d_boot_step(4U, FALSE);
+ 	machine_lockdown();
++	g0345d_boot_step(4U, TRUE);
+ 
+ #ifdef CONFIG_XNUPOST
+ 	kern_return_t result = kernel_list_tests();
+@@ -984,17 +1006,23 @@
+ 
+ #ifdef  IOKIT
+ 	kernel_bootstrap_log("PE_lockdown_iokit");
++	g0345d_boot_step(5U, FALSE);
+ 	PE_lockdown_iokit();
++	g0345d_boot_step(5U, TRUE);
+ #endif
+ 	/*
+ 	 * max_cpus must be nailed down by the time PE_lockdown_iokit() finishes,
+ 	 * at the latest
+ 	 */
++	g0345d_boot_step(6U, FALSE);
+ 	vm_set_restrictions(machine_info.max_cpus);
++	g0345d_boot_step(6U, TRUE);
+ 
+ 
+ #if KPERF
++	g0345d_boot_step(7U, FALSE);
+ 	kperf_init_early();
++	g0345d_boot_step(7U, TRUE);
+ #endif
+ 
+ 	/*
+@@ -1002,7 +1030,9 @@
+ 	 */
+ #ifdef  MACH_BSD
+ 	IOS165_M71_RAMROOT_EVENT(0x5140, 0);
++	g0345d_boot_step(8U, FALSE);
+ 	bsd_init();
++	g0345d_boot_step(8U, TRUE);
+ 	IOS165_M71_RAMROOT_EVENT(0x51c0, 0);
+ #endif
+ 
+@@ -1010,25 +1040,36 @@
+ 	/*
+ 	 * Get rid of pages used for early boot tracing.
+ 	 */
++	g0345d_boot_step(9U, FALSE);
+ 	kdebug_free_early_buf();
+-
+-	serial_keyboard_init();         /* Start serial keyboard if wanted */
+-
++	g0345d_boot_step(9U, TRUE);
++
++	g0345d_boot_step(10U, FALSE);
++	serial_keyboard_init();
++	g0345d_boot_step(10U, TRUE);         /* Start serial keyboard if wanted */
++
++	g0345d_boot_step(11U, FALSE);
+ 	vm_page_init_local_q(machine_info.max_cpus);
+-
++	g0345d_boot_step(11U, TRUE);
++
++	g0345d_boot_step(12U, FALSE);
+ 	thread_bind(PROCESSOR_NULL);
++	g0345d_boot_step(12U, TRUE);
+ 
+ 	/*
+ 	 * Now that all CPUs are available to run threads, this is essentially
+ 	 * a background thread. Take this opportunity to initialize and free
+ 	 * any remaining vm_pages that were delayed earlier by pmap_startup().
+ 	 */
++	g0345d_boot_step(13U, FALSE);
+ 	vm_free_delayed_pages();
++	g0345d_boot_step(13U, TRUE);
+ 
+ 	/*
+ 	 *	Become the pageout daemon.
+ 	 */
+ 	IOS165_M71_RAMROOT_EVENT(0x5123, 0);
++	g0345d_boot_step(14U, FALSE);
+ 	vm_pageout();
+ 	/*NOTREACHED*/
+ }

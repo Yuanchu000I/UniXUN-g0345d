@@ -1,0 +1,72 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V45", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V46", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V45 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V46 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+@@ -1841,8 +1841,9 @@
+ 	}
+ }
+ 
+-/* V45: record the source of an ENOEXEC result without changing exec flow.
+- * Cells 16/17 are free; V44 loader cells 18/19 remain independent. */
++/* V46: retain V45 ENOEXEC stages and show the unclaimed candidate header.
++ * Cells 16/17 are shared with earlier late diagnostics; stage 4 is the final
++ * writer on the no-activator path. Loader results remain in 18/19. */
+ void g0345d_exec_stage(unsigned int, uint64_t, uint64_t);
+ __attribute__((noinline)) void
+ g0345d_exec_stage(unsigned int stage, uint64_t first, uint64_t second)
+@@ -1856,5 +1857,8 @@
+     } else if (stage == 3U) {
+         first = (first << 32) | (second & 0xffffffffULL);
+         g0345d_gic_value("EXEC NONE", first, 17);
++    } else if (stage == 4U) {
++        g0345d_gic_value("EXEC SIZE", first, 16);
++        g0345d_gic_value("EXEC HDR", second, 17);
+     }
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2140,6 +2140,7 @@
+ 	int once = 1;   /* save SGUID-ness for interpreted files */
+ 	int i;
+ 	int itercount = 0;
++	uint64_t g0345d_exec_header = 0;
+ 	proc_t p = vfs_context_proc(imgp->ip_vfs_context);
+ 
+ 	/*
+@@ -2223,6 +2224,12 @@
+ 	if (resid) {
+ 		memset(imgp->ip_vdata + (PAGE_SIZE - resid), 0x0, resid);
+ 	}
++	if (p->p_pid == 1) {
++		for (unsigned int byte = 0; byte < 8U; byte++) {
++			g0345d_exec_header = (g0345d_exec_header << 8) |
++			    (unsigned char)imgp->ip_vdata[byte];
++		}
++	}
+ 
+ encapsulated_binary:
+ 	/* Limit the number of iterations we will attempt on each binary */
+@@ -2294,6 +2301,7 @@
+ 	if (error == -1) {
+ 		if (p->p_pid == 1) {
+ 			g0345d_exec_stage(3U, (uint64_t)i, (uint64_t)ENOEXEC);
++			g0345d_exec_stage(4U, (uint64_t)imgp->ip_vattr->va_data_size, g0345d_exec_header);
+ 		}
+ 		error = ENOEXEC;
+ 	} else if (error == 0) {

@@ -1,0 +1,202 @@
+--- a/osfmk/arm64/g0345d_progress_v103.h
++++ b/osfmk/arm64/g0345d_progress_v103.h
+@@ -4,6 +4,13 @@
+  * Display: <=2Hz except initial VM starts/errors; <=256 ordinary frames total.
+  * Exit/panic use disjoint sticky cells even if the ordinary lock is busy.
+  */
++static uint32_t g104_fault_claim;
++static void g104_progress_cell(const char *label, uint64_t value, unsigned cell)
++{
++    if (!os_atomic_load(&g104_fault_claim, acquire)) {
++        g0345d_gic_value(label, value, cell);
++    }
++}
+ static boolean_t g0345d_progress_active(void);
+ static boolean_t g0345d_progress_return(arm_saved_state_t *, uint32_t);
+ static void g0345d_progress_sync(arm_saved_state_t *, uint32_t, uint64_t);
+@@ -71,42 +78,43 @@
+ static void
+ g103_render(uint32_t force)
+ {
+-    if (os_atomic_load(&g103.panic_claim, acquire) || g103.frames >= G103_FRAMES) { return; }
++    if (os_atomic_load(&g104_fault_claim, acquire) || os_atomic_load(&g103.panic_claim, acquire) || g103.frames >= G103_FRAMES) { return; }
+     uint64_t now = __builtin_arm_rsr64("CNTVCT_EL0");
+     if (!force && now - g103.ticks < g103.period) { return; }
+     g103.ticks = now; g103.frames++;
+     /* Cells20..25 are the existing status console. Cells28..34 are sticky. */
+-    g0345d_gic_value("V103 PROGRESS", 103, 0);
+-    g0345d_gic_value("SEQ", g103.seq, 1);
+-    g0345d_gic_value("USER PC", g103.user_pc, 2);
+-    g0345d_gic_value("USER LR", g103.user_lr, 3);
+-    g0345d_gic_value("USER THREAD", g103.thread, 4);
+-    g0345d_gic_value("SYNC EC", g103.ec, 5);
+-    g0345d_gic_value("SYNC ESR", g103.esr, 6);
+-    g0345d_gic_value("SYNC FAR", g103.far, 7);
+-    g0345d_gic_value("VM BEGIN", g103.vm_begin, 8);
+-    g0345d_gic_value("VM DONE", g103.vm_done, 9);
+-    g0345d_gic_value("VM TOKEN", g103.vm_token, 10);
+-    g0345d_gic_value("VM PC", g103.vm_pc, 11);
+-    g0345d_gic_value("VM RC", g103.vm_rc, 12);
+-    g0345d_gic_value("VM PAIR", g103.vm_pair, 13);
+-    g0345d_gic_value("SVC NR", g103.svc_nr, 14);
+-    g0345d_gic_value("BSD NR", g103.bsd_nr, 15);
+-    g0345d_gic_value("BSD ERR", g103.bsd_err, 16);
+-    g0345d_gic_value("BSD X0", g103.bsd_x0, 17);
+-    g0345d_gic_value("SVC RET X0", g103.svc_x0, 18);
+-    g0345d_gic_value("RET N", g103.ret_n, 19);
+-    g0345d_gic_value("IRQ N", g103.irq_n, 26);
+-    g0345d_gic_value("IRQ IAR", g103.iar, 27);
+-    g0345d_gic_value("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
+-    g0345d_gic_value("DRAW OF 100", g103.frames, 36);
+-    g0345d_gic_value("STAGE", g103.stage, 37);
+-    g0345d_gic_value("SYNC N", g103.sync_n, 38);
+-    g0345d_gic_value("ENTRY PC", g103.entry, 39);
++    g104_progress_cell("V104 PROGRESS", 104, 0);
++    g104_progress_cell("SEQ", g103.seq, 1);
++    g104_progress_cell("USER PC", g103.user_pc, 2);
++    g104_progress_cell("USER LR", g103.user_lr, 3);
++    g104_progress_cell("USER THREAD", g103.thread, 4);
++    g104_progress_cell("SYNC EC", g103.ec, 5);
++    g104_progress_cell("SYNC ESR", g103.esr, 6);
++    g104_progress_cell("SYNC FAR", g103.far, 7);
++    g104_progress_cell("VM BEGIN", g103.vm_begin, 8);
++    g104_progress_cell("VM DONE", g103.vm_done, 9);
++    g104_progress_cell("VM TOKEN", g103.vm_token, 10);
++    g104_progress_cell("VM PC", g103.vm_pc, 11);
++    g104_progress_cell("VM RC", g103.vm_rc, 12);
++    g104_progress_cell("VM PAIR", g103.vm_pair, 13);
++    g104_progress_cell("SVC NR", g103.svc_nr, 14);
++    g104_progress_cell("BSD NR", g103.bsd_nr, 15);
++    g104_progress_cell("BSD ERR", g103.bsd_err, 16);
++    g104_progress_cell("BSD X0", g103.bsd_x0, 17);
++    g104_progress_cell("SVC RET X0", g103.svc_x0, 18);
++    g104_progress_cell("RET N", g103.ret_n, 19);
++    g104_progress_cell("IRQ N", g103.irq_n, 26);
++    g104_progress_cell("IRQ IAR", g103.iar, 27);
++    g104_progress_cell("DROP", os_atomic_load(&g103.dropped, relaxed), 35);
++    g104_progress_cell("DRAW OF 100", g103.frames, 36);
++    g104_progress_cell("STAGE", g103.stage, 37);
++    g104_progress_cell("SYNC N", g103.sync_n, 38);
++    g104_progress_cell("ENTRY PC", g103.entry, 39);
+ }
+ static boolean_t
+ g0345d_progress_return(arm_saved_state_t *s, uint32_t late)
+ {
++    if (os_atomic_load(&g104_fault_claim, acquire)) { return TRUE; }
+     if (!g103_target(s)) { return g0345d_progress_active(); }
+     if (!g103_lock()) { return TRUE; }
+     if (!g0345d_progress_active()) {
+@@ -116,7 +124,7 @@
+         g103.vm_rc = g103.svc_nr = g103.svc_x0 = g103.bsd_nr = g103.bsd_err = ~0ULL;
+         for (unsigned i = 28; i <= 34; i++) {
+             static const char * const labels[] = {"TERM KIND", "TERM VALUE", "TERM AUX", "TERM DETAIL", "EXIT RV", "EXIT NS", "EXIT CODE"};
+-            g0345d_gic_value(labels[i-28], 0, i);
++            g104_progress_cell(labels[i-28], 0, i);
+         }
+         g103.user_pc = get_saved_state_pc(s); g103.user_lr = get_saved_state_lr(s);
+         g103.thread = (uint64_t)(uintptr_t)current_thread(); g103.stage = 1;
+@@ -189,23 +197,24 @@
+ void
+ g0345d_progress_terminal(uint32_t kind, uint64_t value, uint64_t aux, uint64_t detail)
+ {
++    if (os_atomic_load(&g104_fault_claim, acquire)) { return; }
+     if (!g0345d_progress_active()) { return; }
+     if (kind == 2) {
+         if (!os_atomic_cmpxchg(&g103.panic_claim, 0U, 1U, acquire)) { return; }
+     } else if (kind == 1) {
+         if (!os_atomic_cmpxchg(&g103.exit_claim, 0U, 1U, acquire)) { return; }
+-        g0345d_gic_value("EXIT RV", value, 32);
+-        g0345d_gic_value("EXIT NS", aux, 33);
+-        g0345d_gic_value("EXIT CODE", detail, 34);
++        g104_progress_cell("EXIT RV", value, 32);
++        g104_progress_cell("EXIT NS", aux, 33);
++        g104_progress_cell("EXIT CODE", detail, 34);
+         /* EXIT RV bit63 marks this record valid, including status zero.
+          * Exit writes only its own cells: a concurrent panic cannot be erased. */
+-        g0345d_gic_value("EXIT RV VALID", (1ULL << 63) | (value & 0xffffffffULL), 32);
++        g104_progress_cell("EXIT RV VALID", (1ULL << 63) | (value & 0xffffffffULL), 32);
+         return;
+     } else { return; }
+     /* Never take the ordinary lock, query PID, dereference format strings,
+      * change interrupts, acknowledge IRQs or allocate on this terminal path. */
+-    g0345d_gic_value("TERM VALUE", value, 29);
+-    g0345d_gic_value("TERM AUX", aux, 30);
+-    g0345d_gic_value("TERM DETAIL", detail, 31);
+-    g0345d_gic_value("TERM KIND", kind, 28);
+-}
++    g104_progress_cell("TERM VALUE", value, 29);
++    g104_progress_cell("TERM AUX", aux, 30);
++    g104_progress_cell("TERM DETAIL", detail, 31);
++    g104_progress_cell("TERM KIND", kind, 28);
++}
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -175,6 +175,7 @@
+ }
+ 
+ #include "g0345d_progress_v103.h"
++#include "g0345d_fault_v104.h"
+ 
+ void g0345d_user_boundary(unsigned int stage, uint64_t value);
+ __attribute__((noinline)) void
+@@ -684,6 +685,9 @@
+ void
+ panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss)
+ {
++#if defined(MSM8996)
++	g0345d_fault_v104(msg, ss);
++#endif
+ 	boolean_t ss_valid;
+ 
+ 	ss_valid = is_saved_state64(ss);
+--- /dev/null
++++ b/osfmk/arm64/g0345d_fault_v104.h
+@@ -0,0 +1,48 @@
++/* First native fatal-state snapshot. No allocation, PID query, string read,
++ * stack walk, waiting lock, register write or exception recovery change.
++ * All 29 X registers are retained; the existing 34-cell grid shows 23 of them.
++ * A first-claim write can be partial on a nested fault or competing CPU.
++ */
++static struct {
++    uint64_t msg, source, pc, lr, esr, far, cpsr, sp, fp, x[29];
++    uint32_t valid, complete;
++} g104_fault;
++
++__attribute__((noinline)) static void
++g0345d_fault_v104(const char *msg, arm_saved_state_t *ss)
++{
++    if (!os_atomic_cmpxchg(&g104_fault_claim, 0U, 1U, acquire)) { return; }
++    g104_fault.msg = (uint64_t)(uintptr_t)msg;
++    g104_fault.source = (uint64_t)(uintptr_t)ss;
++    if (ss != NULL && is_saved_state64(ss)) {
++        const arm_saved_state64_t *s = saved_state64(ss);
++        g104_fault.pc = s->pc; g104_fault.lr = s->lr;
++        g104_fault.esr = s->esr; g104_fault.far = s->far;
++        g104_fault.cpsr = s->cpsr; g104_fault.sp = s->sp; g104_fault.fp = s->fp;
++        for (unsigned n = 0; n < 29U; n++) { g104_fault.x[n] = s->x[n]; }
++        g104_fault.valid = 1U;
++    }
++    /* Do not route these writes through the normal progress-page gate. */
++    g0345d_gic_value("V104 FAULT", 104U, 0);
++    g0345d_gic_value("PANIC MSG PTR", g104_fault.msg, 1);
++    g0345d_gic_value("FAULT PC", g104_fault.pc, 2);
++    g0345d_gic_value("FAULT LR", g104_fault.lr, 3);
++    g0345d_gic_value("FAULT ESR", g104_fault.esr, 4);
++    g0345d_gic_value("FAULT FAR", g104_fault.far, 5);
++    g0345d_gic_value("FAULT CPSR", g104_fault.cpsr, 6);
++    g0345d_gic_value("FAULT SP", g104_fault.sp, 7);
++    g0345d_gic_value("FAULT FP", g104_fault.fp, 8);
++    g0345d_gic_value(g104_fault.valid ? "STATE64 PTR" : "BAD STATE PTR", g104_fault.source, 9);
++    static const char * const names[] = {
++        "X0", "X1", "X2", "X3", "X4", "X5", "X6", "X7", "X8", "X9",
++        "X10", "X11", "X12", "X13", "X14", "X15", "X16", "X17",
++        "X19", "X20", "X21", "X22", "X28"
++    };
++    static const unsigned char regs[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,19,20,21,22,28};
++    for (unsigned n = 0; n < sizeof(regs); n++) {
++        unsigned cell = n < 10U ? n + 10U : n + 16U;
++        g0345d_gic_value(names[n], g104_fault.x[regs[n]], cell);
++    }
++    g104_fault.complete = 1U;
++    g0345d_gic_value("FAULT DONE", g104_fault.valid ? 104U : ~0ULL, 39);
++}

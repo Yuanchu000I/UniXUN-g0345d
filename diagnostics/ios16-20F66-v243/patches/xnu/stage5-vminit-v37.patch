@@ -1,0 +1,164 @@
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -53,6 +53,25 @@
+ #define G0345D_TC_VALUE(label, value, cell) ((void)0)
+ #endif
+ 
++/* V37: port-local optional service, unavailable until all providers and the
++ * runtime lock are initialized. Lockdown freezes the published boot state.
++ * Acquire/release also keeps a concurrent reader away from an unready lock. */
++#if defined(MSM8996) && !PMAP_CS_PPL_MONITOR
++#include <os/atomic_private.h>
++#define G0345D_TC_PENDING 0U
++#define G0345D_TC_READY 1U
++#define G0345D_TC_UNAVAILABLE 2U
++static SECURITY_READ_ONLY_LATE(uint32_t) g0345d_tc_state = G0345D_TC_PENDING;
++static __attribute__((noinline)) bool
++g0345d_tc_service_unavailable(void)
++{
++	return os_atomic_load(&g0345d_tc_state, acquire) != G0345D_TC_READY;
++}
++#define G0345D_TC_SERVICE_UNAVAILABLE() g0345d_tc_service_unavailable()
++#else
++#define G0345D_TC_SERVICE_UNAVAILABLE() false
++#endif
++
+ static bool boot_os_tc_loaded = false;
+ static bool boot_app_tc_loaded = false;
+ 
+@@ -263,6 +282,17 @@
+ 	G0345D_TC_VALUE("IMG4 VER", img4if ? img4if->i4if_version : 0, 32);
+ 	G0345D_TC_VALUE("AMFI TC VER", amfi ? amfi->TrustCache.version : 0, 33);
+ 	G0345D_TC_VALUE("TC STEP", 1, 37);
++#if defined(MSM8996) && !PMAP_CS_PPL_MONITOR
++	/* Missing providers mean this service is unavailable; retain the
++	 * protected runtime pointers and publish only the separate boot state. */
++	if (img4if == NULL || amfi == NULL) {
++		os_atomic_store(&g0345d_tc_state, G0345D_TC_UNAVAILABLE, release);
++		G0345D_TC_VALUE("TC MODE", G0345D_TC_UNAVAILABLE, 36);
++		G0345D_TC_VALUE("TC STEP", 5, 37);
++		G0345D_TC_TRACE("V37 TC unavailable - deny");
++		return;
++	}
++#endif
+ 	/* Image4 interface needs to be available */
+ 	if (img4if == NULL) {
+ 		G0345D_TC_VALUE("TC FAILURE", 1, 36);
+@@ -297,6 +327,10 @@
+ 	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
+ 	G0345D_TC_VALUE("TC STEP", 4, 37);
+ 	G0345D_TC_TRACE("V36 TC lock returned");
++#if defined(MSM8996) && !PMAP_CS_PPL_MONITOR
++	os_atomic_store(&g0345d_tc_state, G0345D_TC_READY, release);
++	G0345D_TC_VALUE("TC MODE", G0345D_TC_READY, 36);
++#endif
+ }
+ 
+ static kern_return_t
+@@ -505,6 +539,11 @@
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
++	/* V37 uuid: fail closed until the service is ready. */
++	if (G0345D_TC_SERVICE_UNAVAILABLE()) {
++		return KERN_NOT_SUPPORTED;
++	}
++
+ #if   PMAP_CS_PPL_MONITOR
+ 	ret = ppl_check_trust_cache_runtime_for_uuid(check_uuid);
+ #else
+@@ -530,6 +569,11 @@
+ 			img4_ext_manifest, img4_ext_manifest_len,
+ 			NULL, 0);
+ 
++#if defined(MSM8996) && !PMAP_CS_PPL_MONITOR
++		if (ret == KERN_NOT_SUPPORTED) {
++			return ret;
++		}
++#endif
+ 		if ((ret == KERN_SUCCESS) || (ret == KERN_ALREADY_IN_SET)) {
+ 			return ret;
+ 		}
+@@ -587,6 +631,11 @@
+ 		} else if (os_add_overflow((uintptr_t)img4_aux_manifest, img4_aux_manifest_len, &length_check)) {
+ 			panic("overflow on the ext manifest: %p | %lu", img4_aux_manifest, img4_aux_manifest_len);
+ 		}
++	}
++
++	/* V37 typed load: fail closed until the service is ready. */
++	if (G0345D_TC_SERVICE_UNAVAILABLE()) {
++		return KERN_NOT_SUPPORTED;
+ 	}
+ 
+ 	/*
+@@ -695,6 +744,11 @@
+ 		panic("overflow on the module: %p | %lu", module_data, module_size);
+ 	}
+ 
++	/* V37 legacy load: fail closed until the service is ready. */
++	if (G0345D_TC_SERVICE_UNAVAILABLE()) {
++		return KERN_NOT_SUPPORTED;
++	}
++
+ #if   PMAP_CS_PPL_MONITOR
+ 	ret = ppl_load_legacy_trust_cache(module_data, module_size);
+ #else
+@@ -721,6 +775,11 @@
+ 	if (cdhash == NULL) {
+ 		printf("unable to query trust caches: no cdhash provided\n");
+ 		return KERN_INVALID_ARGUMENT;
++	}
++
++	/* V37 query: fail closed until the service is ready. */
++	if (G0345D_TC_SERVICE_UNAVAILABLE()) {
++		return KERN_NOT_SUPPORTED;
+ 	}
+ 
+ #if   PMAP_CS_PPL_MONITOR
+@@ -793,6 +852,14 @@
+ 	/* Mark this function as having been called */
+ 	trust_cache_static_init = true;
+ 
++	/* V37 static loader: never dereference an unavailable AMFI provider. */
++	if (G0345D_TC_SERVICE_UNAVAILABLE()) {
++		G0345D_TC_VALUE("TC MODE", 2, 36);
++		G0345D_TC_VALUE("TC STEP", 6, 37);
++		G0345D_TC_TRACE("V37 static TC unavailable");
++		return;
++	}
++
+ 	/* Nothing to do when the runtime isn't set */
+ 	if (trust_cache_rt == NULL) {
+ 		return;
+@@ -931,6 +998,11 @@
+ 	*capabilities0_ret = kTCCapabilityNone;
+ 	*capabilities1_ret = kTCCapabilityNone;
+ 
++	/* V37 capabilities: fail closed until the service is ready. */
++	if (G0345D_TC_SERVICE_UNAVAILABLE()) {
++		return KERN_NOT_SUPPORTED;
++	}
++
+ 	/* Ensure static trust caches have been initialized */
+ 	if (trust_cache_static_init == false) {
+ 		panic("attempted to query static trust cache capabilities without init");
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -214,7 +214,7 @@
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V36", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V37", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+@@ -1709,7 +1709,7 @@
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V36 BOOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V37 TC MODE", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);

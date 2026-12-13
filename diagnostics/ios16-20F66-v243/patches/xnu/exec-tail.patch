@@ -1,0 +1,139 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1995,14 +1995,20 @@
+ 	/*
+ 	 * Reset signal state.
+ 	 */
+ 	execsigs(p, thread);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0x9fU, 0);
++	}
+ 
+ 	/*
+ 	 * need to cancel async IO requests that can be cancelled and wait for those
+ 	 * already active.  MAY BLOCK!
+ 	 */
+ 	_aio_exec( p );
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa0U, 0);
++	}
+ 
+ #if SYSV_SHM
+ 	/* FIXME: Till vmspace inherit is fixed: */
+ 	if (!vfexec && p->vm_shm) {
+@@ -2019,8 +2025,11 @@
+ 	 */
+ 	p->p_acflag &= ~AFORK;
+ 
+ 	set_proc_name(imgp, p);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa1U, 0);
++	}
+ 
+ #if CONFIG_SECLUDED_MEMORY
+ 	if (secluded_for_apps &&
+ 	    load_result.platform_binary) {
+@@ -2053,13 +2062,22 @@
+ 	 */
+ 	task_importance_update_owner_info(task);
+ #endif
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa2U, 0);
++	}
+ 	proc_setexecutableuuid(p, &load_result.uuid[0]);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa3U, 0);
++	}
+ 
+ #if CONFIG_DTRACE
+ 	dtrace_proc_exec(p);
+ #endif
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa4U, 0);
++	}
+ 
+ 	if (kdebug_enable) {
+ 		long args[4] = {};
+ 
+@@ -2081,8 +2099,11 @@
+ 		KERNEL_DEBUG_CONSTANT_IST1(TRACE_STRING_EXEC, args[0], args[1],
+ 		    args[2], args[3], (uintptr_t)thread_tid(thread));
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa5U, 0);
++	}
+ 
+ 	/*
+ 	 * If posix_spawned with the START_SUSPENDED flag, stop the
+ 	 * process before it runs.
+@@ -2096,20 +2117,32 @@
+ 			(void) task_suspend_internal(task);
+ 		}
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa6U, 0);
++	}
+ 	/*
+ 	 * mark as execed
+ 	 */
+ 	OSBitOrAtomic(P_EXEC, &p->p_flag);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa7U, 0);
++	}
+ 	proc_resetregister(p);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa8U, 0);
++	}
+ 	if (p->p_pptr && (p->p_lflag & P_LPPWAIT)) {
+ 		proc_lock(p);
+ 		p->p_lflag &= ~P_LPPWAIT;
+ 		proc_unlock(p);
+ 		wakeup((caddr_t)p->p_pptr);
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xa9U, 0);
++	}
+ 	/*
+ 	 * Set up dext coredumps on kernel panic.
+ 	 * This requires the following:
+ 	 * - dext_panic_coredump=1 boot-arg (enabled by default on DEVELOPMENT, DEBUG and certain Seed builds)
+@@ -2138,8 +2171,11 @@
+ 		kfree_data(userspace_coredump_name, userspace_coredump_name_len + 1);
+ 		userspace_coredump_name = NULL;
+ 	}
+ 
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(0xaaU, 0);
++	}
+ 	goto done;
+ 
+ badtoolate:
+ 	/* Don't allow child process to execute any instructions */
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V59", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V60", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V59 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V60 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

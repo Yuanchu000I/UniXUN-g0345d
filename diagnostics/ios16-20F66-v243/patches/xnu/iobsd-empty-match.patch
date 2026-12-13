@@ -1,0 +1,25 @@
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -5289,13 +5289,15 @@
+ 			UNLOCKNOTIFY();
+ 			unlockForArbitration();
+ 			invokeNotifiers(&notifiers[0]);
+-			if (keepGuessing && matches->getCount() && (kIOReturnSuccess == getResources())) {
+-				if ((this == gIOResources) || (this == gIOUserResources)) {
+-					if (resourceKeys) {
+-						resourceKeys->release();
+-					}
+-					resourceKeys = copyPropertyKeys();
+-				}
++			const bool hasCandidates = matches->getCount() != 0;
++			const bool probe = keepGuessing && hasCandidates && (kIOReturnSuccess == getResources());
++			// No kernel resource clients is a completed pass, not a stalled one.
++			if ((probe && (this == gIOResources || this == gIOUserResources)) ||
++			    (keepGuessing && !hasCandidates && this == gIOResources)) {
++				OSSafeReleaseNULL(resourceKeys);
++				resourceKeys = copyPropertyKeys();
++			}
++			if (probe) {
+ 				probeCandidates( matches );
+ 			} else {
+ 				matches->release();

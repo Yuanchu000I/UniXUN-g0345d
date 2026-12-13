@@ -1,0 +1,50 @@
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -4623,8 +4623,23 @@
+ 	struct image_params *imgp,
+ 	__unused int    flags,
+ 	struct cs_blob  **ret_blob)
+ {
++#if !CODE_SIGNING_MONITOR
++	/* Refuse missing no-monitor AMFI before taking signature ownership. */
++	const amfi_t *const g0345d_amfi_provider = amfi;
++	const uint32_t g0345d_amfi_missing = g0345d_amfi_provider == NULL ? 1U :
++	    (g0345d_amfi_provider->OSEntitlements.adjustContextWithoutMonitor == NULL ? 2U : 0U);
++	if (g0345d_amfi_missing != 0) {
++		if (ret_blob != NULL) {
++			*ret_blob = NULL;
++		}
++		if (proc_getpid(current_proc()) == 1) {
++			g0345d_userland_stage(0x82U, (uint64_t)g0345d_amfi_missing);
++		}
++		return EPERM;
++	}
++#endif
+ 	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
+ 		g0345d_userland_stage(0x64U, (uint64_t)size);
+ 	}
+ 	ptrauth_generic_signature_t cs_blob_sig = {0};
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V56", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V57", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V56 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V57 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}

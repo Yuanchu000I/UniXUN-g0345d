@@ -1,0 +1,105 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1159,8 +1159,9 @@
+  */
+ static int
+ exec_mach_imgact(struct image_params *imgp)
+ {
++	extern void g0345d_userland_stage(unsigned int, uint64_t);
+ 	struct mach_header *mach_header = (struct mach_header *)imgp->ip_vdata;
+ 	proc_t                  p = vfs_context_proc(imgp->ip_vfs_context);
+ 	int                     error = 0;
+ 	task_t                  task;
+@@ -1314,8 +1315,11 @@
+ 	/*
+ 	 * Actually load the image file we previously decided to load.
+ 	 */
+ 	lret = load_machfile(imgp, mach_header, thread, &map, &load_result);
++	if (p->p_pid == 1) {
++		g0345d_userland_stage(3U, (uint64_t)(int64_t)lret);
++	}
+ 	if (lret != LOAD_SUCCESS) {
+ 		error = load_return_to_errno(lret);
+ 
+ 		KERNEL_DEBUG_CONSTANT(BSDDBG_CODE(DBG_BSD_PROC, BSD_PROC_EXITREASON_CREATE) | DBG_FUNC_NONE,
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -99,8 +99,9 @@
+ extern int      get_map_nentries(vm_map_t);
+ 
+ extern kern_return_t    memory_object_signed(memory_object_control_t control,
+     boolean_t is_signed);
++extern void g0345d_userland_stage(unsigned int, uint64_t);
+ 
+ 
+ /* An empty load_result_t */
+ static const load_result_t load_result_null = {
+@@ -3104,8 +3105,11 @@
+ 	}
+ 
+ 	ret = get_macho_vnode(name, cputype, header,
+ 	    &file_offset, &macho_size, macho_data, &vp, imgp);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(1U, (uint64_t)(int64_t)ret);
++	}
+ 	if (ret) {
+ 		goto novp_out;
+ 	}
+ 
+@@ -3114,8 +3118,11 @@
+ 	myresult->is_64bit_data = result->is_64bit_data;
+ 
+ 	ret = parse_machfile(vp, map, thread, header, file_offset,
+ 	    macho_size, depth, slide, 0, myresult, result, imgp);
++	if (vfs_context_proc(imgp->ip_vfs_context)->p_pid == 1) {
++		g0345d_userland_stage(2U, (uint64_t)(int64_t)ret);
++	}
+ 
+ 	if (ret == LOAD_SUCCESS) {
+ 		if (result->threadstate) {
+ 			/* don't use the app's threadstate if we have a dyld */
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -213,9 +213,9 @@
+ 		return;
+ 	}
+ 	g0345d_con_ready = 1;
+ 	g0345d_con_line("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 320U);
+-	g0345d_con_line("G0345D XNU IOS16.5 V46", 352U);
++	g0345d_con_line("G0345D XNU IOS16.5 V47", 352U);
+ 	g0345d_trace("arm_vm_init returned");
+ }
+ 
+ __attribute__((noinline)) void
+@@ -1708,9 +1708,9 @@
+ __attribute__((noinline)) void
+ g0345d_gic_display_init(void)
+ {
+ 	if (g0345d_batch_display_init()) {
+-		g0345d_batch_cell("G0345D IOS16.5 V46 ROOT", 0);
++		g0345d_batch_cell("G0345D IOS16.5 V47 ROOT", 0);
+ 		g0345d_batch_cell("PROVIDERS AND BOOT STAGES", 1);
+ 		g0345d_gic_value("EL", __builtin_arm_rsr64("CurrentEL"), 2);
+ 		g0345d_gic_value("DAIF", __builtin_arm_rsr64("DAIF"), 3);
+ 	}
+@@ -1861,4 +1861,20 @@
+         g0345d_gic_value("EXEC SIZE", first, 16);
+         g0345d_gic_value("EXEC HDR", second, 17);
+     }
+ }
++
++/* V47: PID 1 loader boundaries. Cells 30..32 are reserved for dyld lookup,
++ * dyld parse and the aggregate main Mach-O load result. These observations
++ * do not claim map commit or first EL0 execution. */
++void g0345d_userland_stage(unsigned int, uint64_t);
++__attribute__((noinline)) void
++g0345d_userland_stage(unsigned int stage, uint64_t value)
++{
++	if (stage == 1U) {
++		g0345d_gic_value("DYLD LOOKUP", value, 30);
++	} else if (stage == 2U) {
++		g0345d_gic_value("DYLD PARSE", value, 31);
++	} else if (stage == 3U) {
++		g0345d_gic_value("MACH LOAD", value, 32);
++	}
++}

@@ -1,0 +1,122 @@
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -72,6 +72,29 @@
+ {
+ 	int error;
+ 	DTEntry entry;
++	/* Diagnostic fiq_entry: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #33408\n"
++	    "movk x9, #33613, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #0\n"
++	    "mov w12, #144\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 	// gicd_base is 0x0 only before it's initialized by the boot processor.
+ 	// Avoid calling SecureDT* routines on secondary processors to avoid
+@@ -82,6 +105,29 @@
+ 		if (error != kSuccess) {
+ 			panic("%s: cannot find GIC node in DT", __func__);
+ 		}
++	/* Diagnostic dt_done: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #34218\n"
++	    "movk x9, #33613, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #255\n"
++	    "mov w12, #224\n"
++	    "mov w13, #0\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 		// Find "reg" property
+ 		void const *prop;
+@@ -95,6 +141,29 @@
+ 		if (prop_size < 4 * sizeof(uint64_t)) {
+ 			panic("%s: incorrect reg property size in GIC DT node; expecting 32 bytes but got %u bytes", __func__, prop_size);
+ 		}
++	/* Diagnostic dt_props: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #35028\n"
++	    "movk x9, #33613, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #224\n"
++	    "mov w12, #80\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 
+ 		vm_offset_t soc_base_phys = pe_arm_get_soc_base_phys();
+ 
+@@ -119,6 +188,29 @@
+ 
+ 		gicr_size = gicr_size_prop;
+ 	}
++	/* Diagnostic gic_map_ready: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #35838\n"
++	    "movk x9, #33613, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #80\n"
++	    "mov w12, #255\n"
++	    "mov w13, #64\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	/* Diagnostic gic_mapped: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #60800\n"

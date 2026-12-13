@@ -1,0 +1,133 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -1039,10 +1039,10 @@
+ #endif /* KPERF */
+ 
+ 	PE_init_cpu();
+-	/* Diagnostic cpu_return: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+-	__asm__ volatile(
+-	    "movz x9, #46080\n"
+-	    "movk x9, #33631, lsl #16\n"
++	/* Diagnostic cpu_return: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */	/* Diagnostic cpu_return_v23: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #59328\n"
++	    "movk x9, #33613, lsl #16\n"
+ 	    "movk x9, #65408, lsl #32\n"
+ 	    "movk x9, #65535, lsl #48\n"
+ 	    "mov x14, #6\n"
+@@ -1062,8 +1062,54 @@
+ 	    "b.ne 2b\n"
+ 	    "dsb sy\n"
+ 	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++
++	__asm__ volatile(
++	    "movz x9, #46080\n"
++	    "movk x9, #33631, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #0\n"
++	    "mov w12, #144\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	fiq_context_init(TRUE);
+-	/* Diagnostic fiq_return: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	/* Diagnostic fiq_return: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */	/* Diagnostic fiq_return_v23: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #60138\n"
++	    "movk x9, #33613, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #255\n"
++	    "mov w12, #224\n"
++	    "mov w13, #0\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
++
+ 	__asm__ volatile(
+ 	    "movz x9, #46890\n"
+ 	    "movk x9, #33631, lsl #16\n"
+@@ -1114,6 +1160,29 @@
+ 
+ 	gDramBase = *dram_base;
+ 	gDramSize = *dram_size;
++	/* Diagnostic dram_ready_v23: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #60948\n"
++	    "movk x9, #33613, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #224\n"
++	    "mov w12, #80\n"
++	    "mov w13, #255\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	/* Diagnostic dram_ready: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #47700\n"
+@@ -1150,6 +1219,29 @@
+ 	 * against string vulnerabilities
+ 	 */
+ 	__stack_chk_guard &= ~(0xFFULL << 8);
++	/* Diagnostic startup_before_v23: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
++	__asm__ volatile(
++	    "movz x9, #61758\n"
++	    "movk x9, #33613, lsl #16\n"
++	    "movk x9, #65408, lsl #32\n"
++	    "movk x9, #65535, lsl #48\n"
++	    "mov x14, #6\n"
++	    "mov w11, #80\n"
++	    "mov w12, #255\n"
++	    "mov w13, #64\n"
++	    "2:\n"
++	    "mov x10, #270\n"
++	    "1:\n"
++	    "strb w11, [x9], #1\n"
++	    "strb w12, [x9], #1\n"
++	    "strb w13, [x9], #1\n"
++	    "subs x10, x10, #1\n"
++	    "b.ne 1b\n"
++	    "add x9, x9, #2430\n"
++	    "subs x14, x14, #1\n"
++	    "b.ne 2b\n"
++	    "dsb sy\n"
++	    : : : "x9", "x10", "x11", "x12", "x13", "x14", "cc", "memory");
+ 	/* Diagnostic startup_before: 6 rows x 270 BGR888 pixels, checked TTBR1 alias. */
+ 	__asm__ volatile(
+ 	    "movz x9, #48510\n"
