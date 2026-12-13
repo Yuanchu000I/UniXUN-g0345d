@@ -1,0 +1,171 @@
+{
+  "mainline": {
+    "sha256": "edaf224de07b366e0b1fdde6c9b71b44d44ff04b1956c121557ba3c44fb9f8fb",
+    "nodes": {
+      "/soc@0/usb@6af8800": {
+        "compatible": "qcom,msm8996-dwc3 qcom,dwc3",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "absent"
+      },
+      "/soc@0/usb@6af8800/usb@6a00000": {
+        "compatible": "snps,dwc3",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "69 1c",
+        "phandle": "absent",
+        "phy_targets": [
+          "/soc@0/phy@7411000",
+          "/soc@0/phy@7410000"
+        ]
+      },
+      "/soc@0/usb@76f8800": {
+        "compatible": "qcom,msm8996-dwc3 qcom,dwc3",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "absent"
+      },
+      "/soc@0/usb@76f8800/usb@7600000": {
+        "compatible": "snps,dwc3",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "high-speed",
+        "phys": "88",
+        "phandle": "absent",
+        "phy_targets": [
+          "/soc@0/phy@7412000"
+        ]
+      },
+      "/soc@0/phy@7410000": {
+        "compatible": "qcom,msm8996-qmp-usb3-phy",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "1c"
+      },
+      "/soc@0/phy@7411000": {
+        "compatible": "qcom,msm8996-qusb2-phy",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "69"
+      },
+      "/soc@0/phy@7412000": {
+        "compatible": "qcom,msm8996-qusb2-phy",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "88"
+      },
+      "/soc@0/serial@7570000": {
+        "compatible": "qcom,msm-uartdm-v1.4 qcom,msm-uartdm",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "absent"
+      },
+      "/soc@0/serial@75b0000": {
+        "compatible": "qcom,msm-uartdm-v1.4 qcom,msm-uartdm",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "absent"
+      },
+      "/soc@0/serial@75b1000": {
+        "compatible": "qcom,msm-uartdm-v1.4 qcom,msm-uartdm",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "phys": "absent",
+        "phandle": "absent"
+      }
+    }
+  },
+  "oem_cache": {
+    "sha256": "396e95b0e0e7c578166265060f0dabf08f7db8ff3c1d050d234bd0fa42a38255",
+    "nodes": {
+      "/soc/ssusb@6a00000": {
+        "compatible": "qcom,dwc-usb3-msm",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "usb-phy": "absent",
+        "phandle": "absent"
+      },
+      "/soc/ssusb@6a00000/dwc3@6a00000": {
+        "compatible": "snps,dwc3",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "usb-phy": "144 145",
+        "phandle": "absent",
+        "phy_targets": [
+          "/soc/qusb@7411000",
+          "/soc/ssphy@7410000"
+        ]
+      },
+      "/soc/hsusb@7600000": {
+        "compatible": "qcom,dwc-usb3-msm",
+        "status": "disabled",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "usb-phy": "absent",
+        "phandle": "absent"
+      },
+      "/soc/hsusb@7600000/dwc3@7600000": {
+        "compatible": "snps,dwc3",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "high-speed",
+        "usb-phy": "146 147",
+        "phandle": "absent",
+        "phy_targets": [
+          "/soc/qusb@7412000",
+          "/soc/usb_nop_phy"
+        ]
+      },
+      "/soc/ssphy@7410000": {
+        "compatible": "qcom,usb-ssphy-qmp-v2",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "usb-phy": "absent",
+        "phandle": "145"
+      },
+      "/soc/qusb@7411000": {
+        "compatible": "qcom,qusb2phy",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "usb-phy": "absent",
+        "phandle": "144"
+      },
+      "/soc/qusb@7412000": {
+        "compatible": "qcom,qusb2phy",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "usb-phy": "absent",
+        "phandle": "146"
+      },
+      "/soc/usb_nop_phy": {
+        "compatible": "usb-nop-xceiv",
+        "status": "absent",
+        "dr_mode": "absent",
+        "maximum-speed": "absent",
+        "usb-phy": "absent",
+        "phandle": "147"
+      }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+--- a/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
++++ b/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
+@@ -6,12 +6,11 @@
+ #include <Library/PlatformMemoryMapLib.h>
+ 
+ STATIC ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
+-  /*
+-   * DRAM below the bootloader continuous-splash reservation.  The first
+-   * 64 KiB is also where fastboot placed the decompressed kernel payload,
+-   * but by the time the MMU is built, SEC has copied the FV to 0xD0000000.
+-   */
+-  {"RAM Low",           0x80000000, 0x03401000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  /* Retain the x0 slot until DXE. The pointed-to FDT has a separate lifetime. */
++  {"RAM Low",           0x80000000, 0x03300000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"DT pointer",        0x83300000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
++  {"RAM Low tail",      0x83301000, 0x000FF000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"DFPS scratch",      0x83400000, 0x00001000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Splash Buffer",     0x83401000, 0x023FF000, AddMem, MEM_RES, WRITE_THROUGH, MaxMem, WRITE_THROUGH},
+ 
+   /* Regions reserved by the stock firmware/remoteproc layout. */
+@@ -21,7 +20,10 @@
+ 
+   /* Main low DRAM, split around the relocated UEFI firmware volume. */
+   {"UEFI FD",           0x91700000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
+-  {"RAM Main 0",        0x91760000, 0x2E8A0000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"RAM Main 0",        0x91D00000, 0x0E300000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  /* Hold the outer FAT during boot services. The Linux initrd is a separate copy. */
++  {"L002 FAT",          0xA0000000, 0x01800000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
++  {"RAM Main 0 tail",   0xA1800000, 0x1E800000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   {"RAM Main 1",        0xD0600000, 0x2FA00000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+ 
+   /* Upper half of the 4 GiB configuration. */
+--- a/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -195,22 +195,11 @@
+ 
+   Start = ReadCells (StartProp, StartLength / 4);
+   End   = ReadCells (EndProp, EndLength / 4);
+-  if (End <= Start) {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: empty initrd 0x%lx-0x%lx\n", Start, End));
++  // L002 only. Expose only the exact FAT extent held in the platform map.
++  // No fallback to the Android header when /chosen disagrees or is absent.
++  if ((Start != 0xA0000000ULL) || (End != 0xA1800000ULL)) {
++    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: unexpected L002 FAT extent 0x%lx-0x%lx\n", Start, End));
+     return;
+-  }
+-
+-  //
+-  // The bootloader does not always end the initrd on a sector boundary: the
+-  // nubia NX769J hands over an end address whose low bits are 0x430. Round the
+-  // published length up instead of refusing the ramdisk; the bytes between the
+-  // real end and the rounded end are inside the RAM the bootloader reserved for
+-  // the initrd, and the volume is read-only.
+-  //
+-  if (((End - Start) % RAM_BLOCK_SIZE) != 0) {
+-    UINT64  Rounded = ((End - Start) + RAM_BLOCK_SIZE - 1) / RAM_BLOCK_SIZE * RAM_BLOCK_SIZE;
+-    DEBUG ((DEBUG_WARN, "UNIXNURAMDISK: initrd 0x%lx-0x%lx rounded to 0x%lx bytes\n", Start, End, Rounded));
+-    End = Start + Rounded;
+   }
+ 
+   mRamBase                = (UINT8 *)(UINTN)Start;

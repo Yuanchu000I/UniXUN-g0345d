@@ -1,0 +1,55 @@
+# G0345D Linux L00/L001 source/toolchain snapshot
+# Recorded: 2026-12-10 (Asia/Shanghai)
+
+[kernel]
+repository = https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+ref = refs/tags/v7.3.8
+tag_object = 53df84e4449b39a4d2c77931ef3da4e1743832e8
+commit = 5c986616994475d0e5f56f22dfddd2fadcd2c07b
+selection = upstream stable release; fixed non-RC baseline for initial bring-up
+note = As of 2026-12-10 kernel.org lists v7.4-rc6 as mainline and v7.3.8 as stable; this pin intentionally follows stable
+
+[source_archive]
+url = https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
+sha256 = 92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec
+checksum_source = kernel.org v7.x/sha256sums.asc, fetched over HTTPS on 2026-12-10
+archive_sha256_verified = true
+checksum_list_signature_verified = false
+detached_signature = https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.sign
+archive_signature_verified = true
+signing_key_fingerprint = 647F28654894E3BD457199BE38DBBDC86092693E
+signing_key_fingerprint_source = https://www.kernel.org/doc/wot/gregkh.html
+signature_result = Good signature; fingerprint matches the kernel.org Greg Kroah-Hartman key record; GPG trust certification is unknown
+
+[build_host]
+environment = WSL2
+kernel = 6.18.58.1-microsoft-standard-WSL2
+cross_compiler = aarch64-linux-gnu-gcc 15.2.0-16ubuntu1
+linker = GNU ld 2.46
+device_tree_compiler = dtc 1.7.2
+make = GNU Make 4.4.1
+python = 3.14.4
+init_libc = libc6-dev-arm64-cross 2.43-2ubuntu2cross1; statically linked
+dtschema = 2026.9; transitive package versions recorded in experiments/L001-offline-build/schema-python-packages.txt
+qemu = 10.2.1; Ubuntu package 1:10.2.1+ds-1ubuntu3.4; virt direct Image boot only
+
+[target]
+architecture = arm64
+soc = Qualcomm MSM8996 v3.1 / Snapdragon 820
+board = Gree G0345D
+config = configs/g0345d-l001.config seeded with allnoconfig; final config at out/kernel.config
+config_scope = offline diagnostic kernel; not qualified as a device or full phone configuration
+toolchain_reproducibility = two clean same-host builds produce identical outputs; cross-host/container reproducibility not established
+
+[l001_build]
+source_date_epoch = 1796860800
+build_timestamp = 2026-12-10 00:00:00 UTC
+build_user = g0345d
+build_host = offline
+build_version = 1
+kernel_release = 7.3.8-g0345d-l001
+initramfs_identity = G0345D-L001-initramfs-v1
+initramfs_format = uncompressed newc; static AArch64 ELF /init
+evidence = experiments/L001-offline-build/
+device_boot_performed = false
+device_boot_ready = false

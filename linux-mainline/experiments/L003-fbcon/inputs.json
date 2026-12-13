@@ -1,0 +1,19 @@
+{
+  "sha256": {
+    "Image": "3b7f471240c2a3eb6e4eae651464f9a78702eea659dcfb11e7f2ae0641595755",
+    "System.map": "988ef45ab11271df1fd2184ca7d1b827791fae0e1d4d995f04fbd724f6f247dc",
+    "base.dtb": "189ac67fe49196dda0da869017639745c5093e47e41172605c05551bd83b8327",
+    "configs/g0345d-l002-debian-xz.config": "877d9acf5ee5d424f7a394a1bf37a2e366fe265eb209b6787df34c9cb30049a4",
+    "configs/l003-fbcon.config": "49d400438c1324c26a243c26f06ddc203fdcc1bc8086529cf2cb7185c263e2bf",
+    "debian-initrd.cpio.xz": "a10c538abb7d8035de94e5148d7ac7493d7c3d66917d252d736e079d0e6edda8",
+    "msm8996-gree-g0345d.dtb": "edaf224de07b366e0b1fdde6c9b71b44d44ff04b1956c121557ba3c44fb9f8fb",
+    "provenance/debian-sources.lock": "04593b6237e573e6906dc6cbc19768ec0f5ce4dc27e7a07d5ad707d942942d28",
+    "provenance/init-l003.c": "fd4de1ae026327f047a56f46ea0383250360393dbcded664e9bb1ce2d95171b2",
+    "provenance/initramfs.json": "f07328fcaadebeae5a45c20ac7435edea2f48526e4ad1a50e9a370da612ed2d1",
+    "provenance/kernel.config": "b8f31245df3b6c1de056304b556adbc75bdba2e8ba40dde05dcb370c8bb2e79b",
+    "provenance/l003-simplefb.dtso": "b5f591c2e80fabdad6ef7671e6f9c4ace086da3c25c2b84bdb3b231c73c20aa9",
+    "provenance/linux-board.patch": "f5c95b70d114834a692bc196d4e2cb1d2ce8f5a745c0cde1d426d3db9c2a8404",
+    "simplefb.dtbo": "7f0739a7b5c3b0db7553bae9290bd7452d96b45fa0cd37975e8623d1ab31fc72",
+    "unixnu.toml": "3f9299f3da2abe02d0cd716e16755fb1601d7cd4b44ce1953e00dd52029717ee"
+  }
+}

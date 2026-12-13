@@ -1,0 +1,19 @@
+{
+  "sha256": {
+    "unixnu.toml": "3f9299f3da2abe02d0cd716e16755fb1601d7cd4b44ce1953e00dd52029717ee",
+    "Image": "2bf8c20b2efe1afce7b54b0c54c48c20ed9d6cc8a45016a80042b08fbd1e6c5c",
+    "msm8996-gree-g0345d.dtb": "edaf224de07b366e0b1fdde6c9b71b44d44ff04b1956c121557ba3c44fb9f8fb",
+    "debian-initrd.cpio.xz": "71cb148c23deb5ab9bb4a8ca8df6077028adf9fee8f82d43d522e15c291e571b",
+    "provenance/initramfs.json": "a8ca9d7624a223d3558490702cb5bdf186f7f4b6616a1fca7ddb8d2e3eae0243",
+    "provenance/debian-sources.lock": "04593b6237e573e6906dc6cbc19768ec0f5ce4dc27e7a07d5ad707d942942d28",
+    "provenance/linux-board.patch": "f5c95b70d114834a692bc196d4e2cb1d2ce8f5a745c0cde1d426d3db9c2a8404",
+    "provenance/l003-simplefb.dtso": "b5f591c2e80fabdad6ef7671e6f9c4ace086da3c25c2b84bdb3b231c73c20aa9",
+    "provenance/init-l020.c": "f49a5593de4cf508b0b05a34ca690cb66a67d0cd9305fe0661594f30655a559f",
+    "provenance/kernel.config.xz": "cb87e4de112e4d7bdc4bf5297388f169f22f36f67a11b79d7a9ef9a5825cfd26"
+  },
+  "xz_size": 16758744,
+  "xz_crc": "82f900fa",
+  "simplefb": "7f0739a7b5c3b0db7553bae9290bd7452d96b45fa0cd37975e8623d1ab31fc72",
+  "fat_sha256": "3be40034c350c90924e2bf0238882fd09fa4a8ca7c659b16240007cab15fe6d6",
+  "fat_crc": "66542bf0"
+}

@@ -1,0 +1,23 @@
+# Debian arm64 minbase source lock for L002.
+# OCI bytes are verified by digest before extraction.
+
+[debian]
+suite = "trixie"
+version = "13.8"
+architecture = "arm64"
+oci_registry = "registry-1.docker.io"
+oci_repository = "library/debian"
+oci_tag = "13.8-slim"
+oci_index_digest = "sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+oci_arm64_manifest_digest = "sha256:65d15c0ac2dd6639a130a05ffaf36b9d60697ef8d07125d79aecaaa9871bc97b"
+oci_config_digest = "sha256:486bbdb6417a70eba0898bf3a24a44648eb27938ac952f5bf7db09eca27ef7a6"
+oci_layer_digest = "sha256:48fb00926fe468d83ca04ee6775f36350d17e0f328dfcb03aadb5de0c52ae3f6"
+oci_layer_bytes = 30198034
+source_date_epoch = 1796860800
+
+[initramfs]
+format = "newc+gzip"
+entry = "/init"
+pid1 = "/init Bash supervisor; interactive /bin/bash child"
+storage_mounts = false
+network_enabled = false

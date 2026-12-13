@@ -1,3 +1,11 @@
+# G0345D mainline Linux · L020
+
+**[Linux source, build notes and hardware results](linux-mainline/README.md)** · Linux 7.3.8, Debian 13.8 arm64. Experimental single-core RAM boot. Multi-core resets remain unresolved.
+
+The inherited iOS port is documented below.
+
+---
+
 # UniXNU on GREE G0345D
 
 [中文说明](README.zh.md) | [Porting record](porting.toml) | [Current status](docs/status.md)

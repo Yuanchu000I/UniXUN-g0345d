@@ -1,0 +1,184 @@
+--- a/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
++++ b/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
+@@ -12,7 +12,7 @@
+   {"Incoming FDT",      0x82000000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+   {"Old FAT prefix",    0x82200000, 0x01200000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+   {"DFPS scratch",      0x83400000, 0x00001000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+-  {"Splash Buffer",     0x83401000, 0x023FF000, AddMem, MEM_RES, WRITE_THROUGH, MaxMem, WRITE_THROUGH},
++  {"Splash Buffer",     0x83401000, 0x023FF000, AddMem, MEM_RES, WRITE_THROUGH, Reserv, WRITE_THROUGH},
+ 
+   /* Regions reserved by the stock firmware/remoteproc layout. */
+   {"Removed Region",    0x85800000, 0x03000000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+@@ -20,21 +20,24 @@
+   {"Peripheral Region", 0x8EA00000, 0x02D00000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+ 
+   /* Main low DRAM, split around the relocated UEFI firmware volume. */
+-  {"UEFI FD",           0x91700000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
+-  {"RAM Main 0",        0x91D00000, 0x0E300000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"ABL guard",         0x91700000, 0x00100000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"UEFI FD",           0x91800000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK},
++  {"RAM Main 0",        0x91E00000, 0x0E200000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   /* Hold the outer FAT during boot services. The Linux initrd is a separate copy. */
+   {"L002 FAT",          0xA0000000, 0x01800000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"RAM Main 0 tail",   0xA1800000, 0x1E800000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"RAM Main 0 tail",   0xA1800000, 0x10400000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"HDMI guard",        0xB1C00000, 0x02400000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  {"RAM after HDMI",    0xB4000000, 0x0C000000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   {"RAM Main 1",        0xD0600000, 0x2FA00000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+ 
+   /* Upper half of the 4 GiB configuration. */
+-  {"RAM High",          0x100000000, 0x7E3C0000, Mem4G, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
++  {"RAM High",          0x100000000, 0x78C00000, Mem4G, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},
+ 
+   /* Early boot / remote processor shared memory. */
+   {"IMEM",              0x066BF000, 0x00001000, NoHob, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+   {"RPM MSG RAM",       0x00200000, 0x00001000, NoHob, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+   {"RPM CODE RAM",      0x00068000, 0x00005000, NoHob, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
+-  {"SMEM",              0x86000000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++  /* SMEM is already covered by Removed Region. */
+ 
+   /*
+    * Every Length below must be a multiple of 4 KiB.
+--- a/Silicon/QC/Msm8996/QcomPkg/QcomPkg.dsc.inc
++++ b/Silicon/QC/Msm8996/QcomPkg/QcomPkg.dsc.inc
+@@ -40,7 +40,7 @@
+   gMSM8996PkgTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|2160
+ 
+   # Keep the bootloader FDT below cont_splash_mem while SEC/PEI relocates.
+-  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore|0x91701000
++  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore|0x91801000
+ 
+   # Four Kryo cores in two clusters.
+   gArmPlatformTokenSpaceGuid.PcdCoreCount|4
+--- a/Platforms/Msm8996Pkg/Msm8996.dsc
++++ b/Platforms/Msm8996Pkg/Msm8996.dsc
+@@ -7,7 +7,7 @@
+   GCC:RELEASE_*_*_CC_FLAGS = -DMDEPKG_NDEBUG
+ 
+ [PcdsFixedAtBuild.common]
+-  gArmTokenSpaceGuid.PcdSystemMemorySize|0xFE3C0000
++  gArmTokenSpaceGuid.PcdSystemMemorySize|0xF8C00000
+ 
+ [PcdsDynamicHii.common.DEFAULT]
+   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|L"Timeout"|gEfiGlobalVariableGuid|0x0|5
+--- a/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.fdf
++++ b/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.fdf
+@@ -26,7 +26,7 @@
+ ################################################################################
+ 
+ [FD.MSM8996Pkg_UEFI]
+-BaseAddress   = 0x91700000|gArmTokenSpaceGuid.PcdFdBaseAddress
++BaseAddress   = 0x91800000|gArmTokenSpaceGuid.PcdFdBaseAddress
+ Size          = 0x00600000|gArmTokenSpaceGuid.PcdFdSize         # The size in bytes of the FLASH Device
+ ErasePolarity = 1
+ 
+@@ -202,69 +202,8 @@
+     #
+ #    INF Platforms/Msm8996FamilyPkg/Drivers/LogoDxe/LogoDxe.inf
+ 
+-  # Simple Init GUI application
+-  INF src/main/SimpleInitMain.inf
+-
+-  #
+-  # UniXNU boot manager (https://unixnu.com).  UniXNU.inf is the menu the
+-  # user sees; UniXNUDxe registers it as a Boot#### option and promotes it in
+-  # BootOrder.  It is a second boot path next to SimpleInit, not a
+-  # replacement: SimpleInit still owns the first screen, and choosing
+-  # 'UEFI Boot Menu' there hands over to the BDS list that contains UniXNU.
+-  #
+-  INF UniXNUPkg/Application/UniXNU/UniXNU.inf
+-  INF UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf
+-  #
+-  # The first-stage loader's initrd as a read-only block device: the payload
+-  # FAT in the boot image's ramdisk slot surfaces as a file system volume.
+-  #
++  # L007 stops in BDS. Keep the RAM disk, omit the application payloads.
+   INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf
+-
+-  #
+-  # XNU loader.  It produces gUniXNULoaderProtocolGuid and must dispatch
+-  # before UniXNU runs, otherwise RunXnu() reports "no loader protocol
+-  # installed" and a type = "xnu" entry cannot boot.
+-  #
+-  INF DarwinBootPkg/DarwinBootPkg/Driver/DarwinBoot.inf
+-
+-  #
+-  # The UniXNU configuration, delivered inside the firmware volume.  It is a
+-  # FREEFORM file with a UI section, which is what FvSimpleFileSystemDxe turns
+-  # into a file name.  The UI string carries the full path so the stock
+-  # \EFI\UniXNU\unixnu.toml lookup works unchanged.  The RAW payload path is
+-  # relative to WORKSPACE.
+-  #
+-  # TEMPORARILY COMMENTED for the ramdisk-FAT experiment: UniXNU tries the
+-  # Self (FV) volume first, so a config here would always win and the payload
+-  # FAT volume would never be consulted.  With it absent, UniXNU falls through
+-  # to the volume scan and loads the config (and the fixture kernel) from the
+-  # FAT served out of the boot image's ramdisk slot.  Restore for the real
+-  # kernel once the FAT volume is proven.
+-  #
+-  # FILE FREEFORM = 6D5A2C41-9E77-4B3C-8F1A-2C6D9B4E5A18 {
+-  #   SECTION RAW = Platforms/Msm8996Pkg/Device/gree/g0345d/Payload/unixnu.toml
+-  #   SECTION UI = "EFI\UniXNU\unixnu.toml"
+-  # }
+-
+-  #
+-  # Synthetic hand-off fixture: an 8 KB arm64 MH_EXECUTE that validates the
+-  # boot_args ABI DarwinBoot hands over (revision, alignment, window, all-zero
+-  # video for the PixelBltOnly panel, device tree, command line) and then
+-  # reports its verdict without a UART: PASS parks in wfe with the loader's
+-  # last frame still on the panel; FAIL writes PS_HOLD and the device power
+-  # cycles back to Android.  Built by probe/fixture/make-fixture-g0345d.py
+-  # from probe/fixture/Kernel.S with the GNU toolchain; the Mach-O/ADT layout
+-  # mirrors DarwinBootPkg/Test/make-fixtures.py, and the ADT is the root-only
+-  # tree AdtNode() accepts when no ramdisk is given.
+-  #
+-  FILE FREEFORM = 82B779D7-B75C-478F-BDBC-EEE0E7222052 {
+-    SECTION RAW = Platforms/Msm8996Pkg/Device/gree/g0345d/Payload/kernel.macho
+-    SECTION UI = "EFI\UniXNU\kernel.macho"
+-  }
+-  FILE FREEFORM = 2E95D01C-0986-4652-A60C-8554A8803490 {
+-    SECTION RAW = Platforms/Msm8996Pkg/Device/gree/g0345d/Payload/kernel.macho.adt
+-    SECTION UI = "EFI\UniXNU\kernel.macho.adt"
+-  }
+ 
+ [FV.FVMAIN_COMPACT]
+ FvAlignment        = 8
+--- a/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -249,6 +249,9 @@
+                   );
+   DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: initrd block device 0x%lx size 0x%lx %r\n", Start, End - Start, Status));
+   if (!EFI_ERROR (Status)) {
++    volatile UINT64 *Slot = (volatile UINT64 *)(UINTN)FixedPcdGet64 (PcdDeviceTreeStore);
++    Slot[2] = Start;
++    Slot[3] = (UINTN)Handle;
+     return;
+   }
+   mRamBase = NULL;
+@@ -267,6 +270,8 @@
+ {
+   UINT64  Dtb;
+ 
++  volatile UINT64 *Slot = (volatile UINT64 *)(UINTN)FixedPcdGet64 (PcdDeviceTreeStore);
++  Slot[2] = Slot[3] = 0;
+   Dtb = FindDtbAddress ();
+   if ((Dtb != 0x82000000ULL) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0) ||
+       (FdtTotalSize ((VOID *)(UINTN)Dtb) > 0x200000)) {
+--- a/Platforms/Msm8996FamilyPkg/Library/PlatformBootManagerLib/PlatformBm.c
++++ b/Platforms/Msm8996FamilyPkg/Library/PlatformBootManagerLib/PlatformBm.c
+@@ -694,6 +694,7 @@
+   > Dispatch additional option roms
+   > Special boot: e.g.: USB boot, enter UI
+ **/
++// L007_INSERT_CHECK
+ VOID EFIAPI PlatformBootManagerAfterConsole(VOID)
+ {
+   EFI_STATUS                    Status;
+@@ -737,6 +738,7 @@
+   // Connect the rest of the devices.
+   //
+   EfiBootManagerConnectAll();
++  L007Check ();
+   ScreenMark (2, 0x00FF00);   // green: ConnectAll returned
+ 
+   //

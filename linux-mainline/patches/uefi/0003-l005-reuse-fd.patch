@@ -1,0 +1,292 @@
+--- a/Silicon/QC/Msm8996/QcomPkg/QcomPkg.dsc.inc
++++ b/Silicon/QC/Msm8996/QcomPkg/QcomPkg.dsc.inc
+@@ -40,7 +40,7 @@
+   gMSM8996PkgTokenSpaceGuid.PcdMipiFrameBufferVisibleHeight|2160
+ 
+   # Keep the bootloader FDT below cont_splash_mem while SEC/PEI relocates.
+-  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore|0x83300000
++  gSimpleInitTokenSpaceGuid.PcdDeviceTreeStore|0x91701000
+ 
+   # Four Kryo cores in two clusters.
+   gArmPlatformTokenSpaceGuid.PcdCoreCount|4
+--- a/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.fdf
++++ b/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.fdf
+@@ -60,7 +60,7 @@
+   0x01, 0x00, 0x00, 0x10,                         # code0: adr x1, .
+   0xff, 0x1f, 0x00, 0x14,                         # code1: b 0x8000
+   0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, # text_offset: 512 KB
+-  0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, # image_size: 2 MB
++  0x00, 0x00, 0x60, 0x00, 0x00, 0x00, 0x00, 0x00, # image_size: 6 MB
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # flags
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # res2
+   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, # res3
+--- a/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
++++ b/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
+@@ -6,12 +6,11 @@
+ #include <Library/PlatformMemoryMapLib.h>
+ 
+ STATIC ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
+-  /* Retain the x0 slot until DXE. The pointed-to FDT has a separate lifetime. */
+-  {"RAM Low",           0x80000000, 0x02000000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  /* Hold the original FD footprint and the unsplit first 18 MiB of FAT. */
++  {"RAM Low",           0x80000000, 0x00800000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
++  {"RAM Low free",      0x80800000, 0x01800000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   {"Incoming FDT",      0x82000000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"Old FAT prefix",    0x82200000, 0x01100000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"DT pointer",        0x83300000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"RAM Low tail",      0x83301000, 0x000FF000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
++  {"Old FAT prefix",    0x82200000, 0x01200000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+   {"DFPS scratch",      0x83400000, 0x00001000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Splash Buffer",     0x83401000, 0x023FF000, AddMem, MEM_RES, WRITE_THROUGH, MaxMem, WRITE_THROUGH},
+ 
+@@ -25,8 +24,7 @@
+   {"RAM Main 0",        0x91D00000, 0x0E300000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   /* Hold the outer FAT during boot services. The Linux initrd is a separate copy. */
+   {"L002 FAT",          0xA0000000, 0x01800000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"L004 saved FAT",    0xA1800000, 0x01800000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"RAM Main 0 tail",   0xA3000000, 0x1D000000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"RAM Main 0 tail",   0xA1800000, 0x1E800000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   {"RAM Main 1",        0xD0600000, 0x2FA00000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+ 
+   /* Upper half of the 4 GiB configuration. */
+--- a/Platforms/Msm8996FamilyPkg/Library/ArmPlatformLib/AArch64/ArmPlatformHelper.S
++++ b/Platforms/Msm8996FamilyPkg/Library/ArmPlatformLib/AArch64/ArmPlatformHelper.S
+@@ -37,27 +37,63 @@
+   mov   w8, #1
+   str   w8, [x9, #0x8]
+   dmb   sy
+-  // check if we're located at expected location
+-  // L004: x4 must identify the function entry, including watchdog setup.
++  // Determine the actual FD base without trusting the Android header.
+   adr x4, startlabel
+   ldr x5, =ArmPlatformPeiBootAction
++  ldr x6, =FixedPcdGet64 (PcdFdBaseAddress)
++  sub x5, x5, x6
++  sub x4, x4, x5
++  mov x13, xzr
++  cmp x4, x6
++  b.eq l005_relocated
++  // Only relocate from the low 8 MiB window held by this build.
++  tst x4, #0xfff
++  b.ne l005_stop
++  ldr x7, =0x80000000
++  sub x7, x4, x7
++  cmp x7, #0x200, lsl #12
++  b.hi l005_stop
++  sub x30, x30, x4
++  add x30, x30, x6
++  mov x7, x4
++  mov x8, x6
++  ldr x9, =FixedPcdGet64 (PcdFdSize)
++l005_move:
++  ldp x11, x12, [x7], #16
++  stp x11, x12, [x8], #16
++  subs x9, x9, #16
++  b.ne l005_move
++  dsb sy
++  ic iallu
++  dsb sy
++  isb
++  // Leave the old FD before reusing even its first byte.
++  adr x11, l005_relocated
++  sub x11, x11, x4
++  add x11, x11, x6
++  br x11
++l005_stop:
++  b l005_stop
+ 
+-  // Store the completion flag only AFTER the historical source is safe.
+-  // The direct FAT at 0xa0000000 is never a copy destination.
+-  mov x13, xzr
++l005_relocated:
++  // KernelFdtDxe also consumes the slot. Keep an invalid x0 out of it.
++  mov x14, xzr
+   ldr x7, =0x82000000
+   cmp x0, x7
+-  b.ne l004_publish
++  b.ne l005_publish
+   ldr w8, [x7]
+   ldr w9, =0xedfe0dd0
+   cmp w8, w9
+-  b.ne l004_publish
++  b.ne l005_publish
+   ldr w8, [x7, #4]
+   rev w8, w8
+   cmp w8, #40
+-  b.lo l004_publish
++  b.lo l005_publish
+   cmp w8, #0x200, lsl #12
+-  b.hi l004_publish
++  b.hi l005_publish
++  mov x14, x0
++  cmp x4, x6
++  b.eq l005_publish
+ 
+   // Only stage a candidate matching this FAT16 serial and boot signature.
+   // DXE must still verify /chosen and the CRC of all 24 MiB.
+@@ -65,47 +101,32 @@
+   ldrh w8, [x7, #510]
+   mov w9, #0xaa55
+   cmp w8, w9
+-  b.ne l004_publish
++  b.ne l005_publish
+   ldr w8, [x7, #36]
+   ldr w9, =0x03290080
+   cmp w8, w9
+-  b.ne l004_publish
++  b.ne l005_publish
+   ldr w8, [x7, #40]
+   ldr w9, =0x470345d0
+   cmp w8, w9
+-  b.ne l004_publish
+-  ldr x8, =0xa1800000
+-  ldr x9, =0x01800000
+-l004_save:
++  b.ne l005_publish
++  // Save only the 6 MiB at risk from DFPS and display writes.
++  ldr x7, =0x83400000
++  mov x8, x4
++  ldr x9, =FixedPcdGet64 (PcdFdSize)
++l005_save:
+   ldp x11, x12, [x7], #16
+   stp x11, x12, [x8], #16
+   subs x9, x9, #16
+-  b.ne l004_save
++  b.ne l005_save
+   dsb sy
+-  ldr x13, =0x4c303034
++  mov x13, x4
+ 
+-l004_publish:
+-  mov x10, FixedPcdGet64 (PcdDeviceTreeStore)
+-  stp x0, x13, [x10]
++l005_publish:
++  // 16 bytes of relocated Image header padding, outside FVMAIN_COMPACT.
++  ldr x10, =FixedPcdGet64 (PcdDeviceTreeStore)
++  stp x14, x13, [x10]
+   dsb sy
+-  cmp x4, x5
+-  b.eq l004_return
+-  // find our start address by getting our expected offset, then subtracting it from our actual address
+-  ldr	x6, =FixedPcdGet64 (PcdFdBaseAddress)
+-  sub	x5, x5, x6 // x5 now holds offset of ArmPlatformPeiBootAction from start of FD base
+-  sub	x4, x4, x5 // x4 now holds address of actual FD base
+-  // tweak the return address
+-  // note: x30 is lr; gcc5 doesn't have the alias
+-  sub	x30, x30, x4
+-  add	x30, x30, x6
+-  ldr	x5, =FixedPcdGet64 (PcdFdSize)
+-  // crap memcpy
+-loop:
+-  ldp	x2, x3, [x4], #16
+-  stp	x2, x3, [x6], #16
+-  subs	x5, x5, #16
+-  b.ne	loop
+-l004_return:
+   ret
+ .ltorg
+ 
+--- a/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -19,7 +19,7 @@
+ // Mu-Silicium SEC stores the incoming x0 value in this HOB as a UINT64.
+ // This g0345d tree derives from the QcomPkg PrePi instead, whose
+ // ArmPlatformPeiBootAction saves x0 (the first-stage loader's device tree
+-// address) to the fixed slot PcdDeviceTreeStore (0x83300000), which is where
++// address) to the fixed slot PcdDeviceTreeStore, which is where
+ // SimpleInit's linux-boot reads it from.  Try the HOB first and fall back to
+ // the slot, so the driver works in both lineages.
+ //
+@@ -48,7 +48,7 @@
+ 
+   //
+   // QcomPkg lineage: ArmPlatformPeiBootAction stored the device tree address
+-  // as a plain UINT64 at PcdDeviceTreeStore before relocating the firmware.
++  // as a plain UINT64 at PcdDeviceTreeStore after relocating the firmware.
+   //
+   return ReadUnaligned64 ((CONST UINT64 *)(UINTN)FixedPcdGet64 (PcdDeviceTreeStore));
+ }
+@@ -176,7 +176,10 @@
+   INT32       EndLength;
+   UINT64      Start;
+   UINT64      End;
+-  EFI_HANDLE  Handle;
++  EFI_HANDLE            Handle;
++  EFI_PHYSICAL_ADDRESS  Disk = 0;
++  BOOLEAN               Allocated = FALSE;
++  UINT32                Crc;
+ 
+   Chosen = FdtPathOffset (Fdt, "/chosen");
+   if (Chosen < 0) {
+@@ -195,27 +198,33 @@
+ 
+   Start = ReadCells (StartProp, StartLength / 4);
+   End   = ReadCells (EndProp, EndLength / 4);
+-  // The source and saved FAT are distinct from the direct slot.
+   if (StartLength != EndLength) {
+     return;
+   }
+   if ((Start == 0x82200000ULL) && (End == 0x83A00000ULL)) {
+-    CONST volatile UINT64 *Record = (CONST volatile UINT64 *)(UINTN)0x83300000;
+-    if (((UINTN)Fdt != 0x82000000) || (Record[0] != (UINTN)Fdt) ||
+-        (Record[1] != 0x4C303034)) {
++    CONST volatile UINT64 *Record = (CONST volatile UINT64 *)(UINTN)FixedPcdGet64 (PcdDeviceTreeStore);
++    UINT64 Tail = Record[1];
++
++    if ((Record[0] != (UINTN)Fdt) || (Tail < 0x80000000ULL) ||
++        (Tail > 0x80200000ULL) || ((Tail & 0xFFF) != 0)) {
+       return;
+     }
+-    Start = 0xA1800000ULL;
+-    End   = 0xA3000000ULL;
+-  } else if ((Start != 0xA0000000ULL) || (End != 0xA1800000ULL)) {
+-    return;
+-  }
+-  {
+-    UINT32 Crc;
+-    Status = gBS->CalculateCrc32 ((VOID *)(UINTN)Start, (UINTN)(End - Start), &Crc);
+-    if (EFI_ERROR (Status) || (Crc != 0x2A3E810B)) {
++    Status = gBS->AllocatePages (AllocateAnyPages, EfiBootServicesData,
++                                 EFI_SIZE_TO_PAGES (End - Start), &Disk);
++    if (EFI_ERROR (Status)) {
+       return;
+     }
++    Allocated = TRUE;
++    CopyMem ((VOID *)(UINTN)Disk, (VOID *)(UINTN)Start, 0x01200000);
++    CopyMem ((VOID *)(UINTN)(Disk + 0x01200000), (VOID *)(UINTN)Tail, 0x00600000);
++    Start = Disk;
++    End = Disk + 0x01800000;
++  } else if ((Start != 0xA0000000ULL) || (End != 0xA1800000ULL)) {
++    return;
++  }
++  Status = gBS->CalculateCrc32 ((VOID *)(UINTN)Start, (UINTN)(End - Start), &Crc);
++  if (EFI_ERROR (Status) || (Crc != 0x2A3E810B)) {
++    goto Cleanup;
+   }
+ 
+   mRamBase                = (UINT8 *)(UINTN)Start;
+@@ -239,6 +248,14 @@
+                   NULL
+                   );
+   DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: initrd block device 0x%lx size 0x%lx %r\n", Start, End - Start, Status));
++  if (!EFI_ERROR (Status)) {
++    return;
++  }
++  mRamBase = NULL;
++Cleanup:
++  if (Allocated) {
++    gBS->FreePages (Disk, EFI_SIZE_TO_PAGES (End - Start));
++  }
+ }
+ 
+ EFI_STATUS
+@@ -251,7 +268,8 @@
+   UINT64  Dtb;
+ 
+   Dtb = FindDtbAddress ();
+-  if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {
++  if ((Dtb != 0x82000000ULL) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0) ||
++      (FdtTotalSize ((VOID *)(UINTN)Dtb) > 0x200000)) {
+     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\n", Dtb));
+     return EFI_SUCCESS;
+   }

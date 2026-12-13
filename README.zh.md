@@ -1,3 +1,9 @@
+# G0345D 主线 Linux 支线 · L020
+
+**[Linux 源码、构建说明与实机记录](linux-mainline/README.md)** · 单核 RAM 启动已验证，多核自动重启仍待定位。下方保留原 iOS 移植记录。
+
+---
+
 # G0345D 的 UniXNU iPhone iOS 16.5 移植
 
 [English](README.md) | [结构化移植记录](porting.toml) | [当前状态](docs/status.md)

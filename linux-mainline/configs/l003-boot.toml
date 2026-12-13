@@ -1,0 +1,24 @@
+version = 1
+
+[boot]
+timeout = 20
+default = "exit"
+
+[ui]
+title = "G0345D L003 framebuffer diagnostic"
+
+[[entry]]
+id = "linux-debian"
+title = "L003 Linux and Debian (RAM only)"
+type = "linux"
+path = "Image"
+dtb = "msm8996-gree-g0345d.dtb"
+args = "console=tty0 rdinit=/init loglevel=7 fbcon=font:VGA8x16 vt.global_cursor_default=0"
+initrd = "debian-initrd.cpio.xz"
+confirm = "Start L003 framebuffer diagnostic?"
+
+[[entry]]
+id = "exit"
+title = "Return to firmware"
+type = "action"
+action = "exit"

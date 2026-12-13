@@ -1,0 +1,54 @@
+From: G0345D Mainline Linux Bring-up <noreply@example.invalid>
+Subject: [PATCH] arm64: dts: qcom: Add initial Gree G0345D board description
+
+Add a board identity and build target for the Gree G0345D. Keep the board
+description limited to the MSM8996 SoC include until runtime memory ownership
+and board peripheral wiring are verified.
+
+---
+
+diff --git a/Documentation/devicetree/bindings/arm/qcom.yaml b/Documentation/devicetree/bindings/arm/qcom.yaml
+--- a/Documentation/devicetree/bindings/arm/qcom.yaml
++++ b/Documentation/devicetree/bindings/arm/qcom.yaml
+@@ -372,5 +372,6 @@
+       - items:
+           - enum:
++              - gree,g0345d
+               - oneplus,oneplus3
+               - oneplus,oneplus3t
+               - qcom,msm8996-mtp
+diff --git a/Documentation/devicetree/bindings/vendor-prefixes.yaml b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+--- a/Documentation/devicetree/bindings/vendor-prefixes.yaml
++++ b/Documentation/devicetree/bindings/vendor-prefixes.yaml
+@@ -707,4 +707,6 @@
+   "^graperain,.*":
+     description: Shenzhen Graperain Technology Co., Ltd.
++  "^gree,.*":
++    description: Gree Electric Appliances, Inc.
+   "^grinn,.*":
+     description: Grinn
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -143,3 +143,4 @@
++dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-gree-g0345d.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-mtp.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-oneplus3.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= msm8996-oneplus3t.dtb
+diff --git a/arch/arm64/boot/dts/qcom/msm8996-gree-g0345d.dts b/arch/arm64/boot/dts/qcom/msm8996-gree-g0345d.dts
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/msm8996-gree-g0345d.dts
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/dts-v1/;
++
++#include "msm8996.dtsi"
++
++/ {
++	model = "Gree G0345D";
++	compatible = "gree,g0345d", "qcom,msm8996";
++	chassis-type = "handset";
++};
+-- 
+2.47.1

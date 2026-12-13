@@ -1,0 +1,137 @@
+--- a/Platforms/Msm8996FamilyPkg/Library/ArmPlatformLib/AArch64/ArmPlatformHelper.S
++++ b/Platforms/Msm8996FamilyPkg/Library/ArmPlatformLib/AArch64/ArmPlatformHelper.S
+@@ -38,14 +38,58 @@
+   str   w8, [x9, #0x8]
+   dmb   sy
+   // check if we're located at expected location
+-  adr	x4, .
+-  ldr	x5, =ArmPlatformPeiBootAction
+-  cmp	x4, x5
+-  bne	docopy
+-  ret
+-docopy:
++  // L004: x4 must identify the function entry, including watchdog setup.
++  adr x4, startlabel
++  ldr x5, =ArmPlatformPeiBootAction
++
++  // Store the completion flag only AFTER the historical source is safe.
++  // The direct FAT at 0xa0000000 is never a copy destination.
++  mov x13, xzr
++  ldr x7, =0x82000000
++  cmp x0, x7
++  b.ne l004_publish
++  ldr w8, [x7]
++  ldr w9, =0xedfe0dd0
++  cmp w8, w9
++  b.ne l004_publish
++  ldr w8, [x7, #4]
++  rev w8, w8
++  cmp w8, #40
++  b.lo l004_publish
++  cmp w8, #0x200, lsl #12
++  b.hi l004_publish
++
++  // Only stage a candidate matching this FAT16 serial and boot signature.
++  // DXE must still verify /chosen and the CRC of all 24 MiB.
++  ldr x7, =0x82200000
++  ldrh w8, [x7, #510]
++  mov w9, #0xaa55
++  cmp w8, w9
++  b.ne l004_publish
++  ldr w8, [x7, #36]
++  ldr w9, =0x03290080
++  cmp w8, w9
++  b.ne l004_publish
++  ldr w8, [x7, #40]
++  ldr w9, =0x470345d0
++  cmp w8, w9
++  b.ne l004_publish
++  ldr x8, =0xa1800000
++  ldr x9, =0x01800000
++l004_save:
++  ldp x11, x12, [x7], #16
++  stp x11, x12, [x8], #16
++  subs x9, x9, #16
++  b.ne l004_save
++  dsb sy
++  ldr x13, =0x4c303034
++
++l004_publish:
+   mov x10, FixedPcdGet64 (PcdDeviceTreeStore)
+-  str x0, [x10] // oh my fdt
++  stp x0, x13, [x10]
++  dsb sy
++  cmp x4, x5
++  b.eq l004_return
+   // find our start address by getting our expected offset, then subtracting it from our actual address
+   ldr	x6, =FixedPcdGet64 (PcdFdBaseAddress)
+   sub	x5, x5, x6 // x5 now holds offset of ArmPlatformPeiBootAction from start of FD base
+@@ -61,6 +105,7 @@
+   stp	x2, x3, [x6], #16
+   subs	x5, x5, #16
+   b.ne	loop
++l004_return:
+   ret
+ .ltorg
+ 
+--- a/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
++++ b/Silicon/QC/Msm8996/QcomPkg/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.c
+@@ -7,9 +7,11 @@
+ 
+ STATIC ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
+   /* Retain the x0 slot until DXE. The pointed-to FDT has a separate lifetime. */
+-  {"RAM Low",           0x80000000, 0x03300000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"RAM Low",           0x80000000, 0x02000000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"Incoming FDT",      0x82000000, 0x00200000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
++  {"Old FAT prefix",    0x82200000, 0x01100000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+   {"DT pointer",        0x83300000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"RAM Low tail",      0x83301000, 0x000FF000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"RAM Low tail",      0x83301000, 0x000FF000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+   {"DFPS scratch",      0x83400000, 0x00001000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
+   {"Splash Buffer",     0x83401000, 0x023FF000, AddMem, MEM_RES, WRITE_THROUGH, MaxMem, WRITE_THROUGH},
+ 
+@@ -23,7 +25,8 @@
+   {"RAM Main 0",        0x91D00000, 0x0E300000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   /* Hold the outer FAT during boot services. The Linux initrd is a separate copy. */
+   {"L002 FAT",          0xA0000000, 0x01800000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
+-  {"RAM Main 0 tail",   0xA1800000, 0x1E800000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
++  {"L004 saved FAT",    0xA1800000, 0x01800000, AddMem, SYS_MEM, SYS_MEM_CAP,  BsData, WRITE_BACK_XN},
++  {"RAM Main 0 tail",   0xA3000000, 0x1D000000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+   {"RAM Main 1",        0xD0600000, 0x2FA00000, AddMem, SYS_MEM, SYS_MEM_CAP,  Conv, WRITE_BACK_XN},
+ 
+   /* Upper half of the 4 GiB configuration. */
+--- a/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
++++ b/UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c
+@@ -195,11 +195,27 @@
+ 
+   Start = ReadCells (StartProp, StartLength / 4);
+   End   = ReadCells (EndProp, EndLength / 4);
+-  // L002 only. Expose only the exact FAT extent held in the platform map.
+-  // No fallback to the Android header when /chosen disagrees or is absent.
+-  if ((Start != 0xA0000000ULL) || (End != 0xA1800000ULL)) {
+-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: unexpected L002 FAT extent 0x%lx-0x%lx\n", Start, End));
+-    return;
++  // The source and saved FAT are distinct from the direct slot.
++  if (StartLength != EndLength) {
++    return;
++  }
++  if ((Start == 0x82200000ULL) && (End == 0x83A00000ULL)) {
++    CONST volatile UINT64 *Record = (CONST volatile UINT64 *)(UINTN)0x83300000;
++    if (((UINTN)Fdt != 0x82000000) || (Record[0] != (UINTN)Fdt) ||
++        (Record[1] != 0x4C303034)) {
++      return;
++    }
++    Start = 0xA1800000ULL;
++    End   = 0xA3000000ULL;
++  } else if ((Start != 0xA0000000ULL) || (End != 0xA1800000ULL)) {
++    return;
++  }
++  {
++    UINT32 Crc;
++    Status = gBS->CalculateCrc32 ((VOID *)(UINTN)Start, (UINTN)(End - Start), &Crc);
++    if (EFI_ERROR (Status) || (Crc != 0x2A3E810B)) {
++      return;
++    }
+   }
+ 
+   mRamBase                = (UINT8 *)(UINTN)Start;

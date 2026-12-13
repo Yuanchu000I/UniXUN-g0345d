@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+// Opt-in laboratory overlay. Only valid with a retained 1080x2160 scanout.
+// Keep the full OEM splash allocation outside the kernel's linear map.
+// Expose only stride * height through fbdev, never the unused tail.
+&{/} {
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		framebuffer@83401000 {
+			reg = <0 0x83401000 0 0x023ff000>;
+			no-map;
+		};
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		framebuffer@83401000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0x83401000 0 0x006ac980>;
+			width = <1080>;
+			height = <2160>;
+			stride = <3240>;
+			format = "r8g8b8";
+			status = "okay";
+		};
+	};
+};
