@@ -1,7 +1,27 @@
 # G0345D port status
 
-Updated 2026-12-07. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+Updated 2026-12-21. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0.
+
+## V283 desktop, Adreno 530v3 GPU, boot logo & touch checkpoint: 2026-12-21
+
+- **Full-color `SpringBoard` desktop**: status bar (`2:06`), widget cards,
+  `Photos` / `App Store` / `Settings`, and Dock (`Phone` / `Safari` /
+  `Messages`), zero crashes (`0x53454730: 0`).
+- **Adreno 530v3 (`A5XX`) GPU**: `G5OK(1,1,1,1)` verified on real silicon;
+  GPU fast-path removes redundant per-draw CPU verify loops (`+32.7%` throughput,
+  `DIAG swaps` `5 → 7`, `0` runtime bad draws).
+- **Apple boot logo**: replaced all UEFI/kernel probe screens, 12s hold, and
+  rainbow bars with black background + `264×324` anti-aliased white Apple logo +
+  rounded progress bar (`COM43` serial logging preserved).
+- **120Hz 4-finger multi-touch**: `syn@0x4B` (`F01` configured, 32B multi-touch
+  read, edge-swipe clamping), `1,875` real events (`pathsSeen: 1 2 3 4`, `0` I2C
+  errors) delivered to `SpringBoard.4`.
+- **Rootfs `483` nodes**: expanded `payload_off 0x10000 → 0x11000` (within
+  `N4K_V3_MAX_NODES = 544`), added `/private/var/mobile/Library/{FrontBoard,
+  SpringBoard,ControlCenter}`. Next: writable overlay for `applicationState.db`
+  and `RunningBoard` assertion domains plist.
+- See [V283 milestone summary](../diagnostics/ios16-20F66-v283/README.md).
 
 ## V223–V227 userland & compositor checkpoint: 2026-12-07
 

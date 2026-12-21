@@ -7,7 +7,39 @@ build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-13 (V243: First Live iOS 16.5 Pixels on G0345D)
+## Current checkpoint — 2026-12-21 (V283: Full-Color Desktop, Adreno 530v3 GPU, Apple Boot Logo & 120Hz Multi-Touch)
+
+Real-hardware volatile RAM boots on G0345D (`flash: false`, zero persistent
+writes) now boot straight into a **full-color iOS 16.5 (`20F66`) `SpringBoard`
+desktop** with a clean Apple boot logo, working **Adreno 530v3 hardware GPU**
+rendering, and live **Synaptics 120Hz 4-finger multi-touch**:
+
+- **Full-color desktop**: Fixed `QuartzCore` vertex stride (`32 → 48` B),
+  `IOSurface` `bytesPerRow` 4× bug and `RGBA8 ↔ BGRA8` swap, and NEON
+  `ldp q`/`stp q` `SIGBUS` (`-fno-vectorize -fno-slp-vectorize`). Renders status
+  bar (`2:06`), widgets, `Photos` / `App Store` / `Settings`, and rounded Dock
+  (`Phone` / `Safari` / `Messages`) with `0` crashes (`0x53454730: 0`).
+- **Adreno 530v3 (`A5XX`) GPU fast-path**: Passed `G5OK(fill=1, copy=1, blend=1,
+  ready=1)`. Removed redundant per-draw CPU guard-fill/verify loops after boot
+  self-test using 4-byte scalar copies (`+32.7%` log throughput, `DIAG swaps`
+  `5 → 7`, `0` runtime bad draws).
+- **Clean Apple boot logo**: Replaced UEFI/kernel probe pages, `12s PHOTO NOW`
+  stall, and rainbow bars with a pure-black screen + `264×324` anti-aliased
+  white Apple logo + rounded progress bar while keeping `COM43` serial logging
+  intact.
+- **120Hz 4-finger multi-touch**: Configured Synaptics DSX/RMI4 @ `0x4B` via
+  `g248_i2c_write_reg()`, upgraded to 4-finger 32B F12 reads, fixed edge-swipe
+  clamping, and verified `1,875` real events (`pathsSeen: 1 2 3 4`, `0` I2C
+  errors) delivered to `SpringBoard.4`.
+- **Rootfs expanded to `483` nodes** (`payload_off 0x10000 → 0x11000`,
+  `N4K_V3_MAX_NODES = 544`) with `/private/var/mobile/Library/{FrontBoard,
+  SpringBoard,ControlCenter}`. Next: writable `/var/mobile/Library` overlay +
+  `RunningBoard` assertion domains plist to allow `SpringBoard` to launch
+  `Preferences.app`.
+
+See the [V283 milestone summary and desktop screenshot](diagnostics/ios16-20F66-v283/README.md).
+
+## Earlier checkpoint — 2026-12-13 (V243: First Live iOS 16.5 Pixels on G0345D)
 
 Real-hardware volatile RAM boots on G0345D (zero persistent writes) now render
 **live full-screen iOS 16.5 (`20F66`) `SpringBoard` pixels** onto the

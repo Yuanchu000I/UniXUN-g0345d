@@ -6,7 +6,19 @@
 20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
 尚未完成完整图形界面启动。
 
-## 最新实机里程碑：2026-12-13（V243：G0345D 首次点亮真实 iOS 16.5 实机画面！）
+## 最新实机里程碑：2026-12-21（V283：彩色桌面、Adreno 530v3 GPU、Apple 开机 Logo 与 120Hz 四指触控）
+
+G0345D 纯易失性内存引导（`flash: false`，零分区写入）现已直接显示 **iOS 16.5（20F66）彩色 `SpringBoard` 桌面**，配备纯净 Apple 开机动画、**Adreno 530v3 硬件 GPU 渲染**和 **Synaptics 120Hz 四指多点触控**：
+
+- **彩色桌面**：修复 `QuartzCore` 顶点步长（`32 → 48` B）、`IOSurface` `bytesPerRow` 4 倍偏差、`RGBA8 ↔ BGRA8` 通道交换及 NEON `ldp q`/`stp q` `SIGBUS`（`-fno-vectorize -fno-slp-vectorize`）。状态栏（`2:06`）、小组件、`Photos`/`App Store`/`Settings` 和圆角 Dock（`Phone`/`Safari`/`Messages`）零崩溃正常显示。
+- **Adreno 530v3 (`A5XX`) GPU 快速路径**：真机通过 `G5OK(fill=1, copy=1, blend=1, ready=1)`；保留开机自检严格比对、移除运行时每帧冗余 CPU guard 填充与逐像素回读比对（4 字节标量拷贝），同 360s 窗口日志吞吐 `+32.7%`，`DIAG swaps` `5 → 7`，运行时 0 错误。
+- **纯净 Apple 开机 Logo**：移除 UEFI/内核探针页、`12s PHOTO NOW` 停顿与彩虹条，替换为纯黑背景 + `264×324` 抗锯齿白色 Apple Logo + 圆角进度条（`COM43` 串口日志 100% 保留）。
+- **120Hz 四指真多点触控**：新增 `g248_i2c_write_reg()` 唤醒/配置 `syn@0x4B`，升级为 32B 单次 I2C 读取 4 指槽位，修复边缘起手滑动被丢弃的问题；实测上报 **`1,875` 个真实事件**（`pathsSeen: 1 2 3 4`，0 I2C 错误），全部投递给 `SpringBoard.4`。
+- **根文件系统扩表至 `483` 节点**（`payload_off 0x10000 → 0x11000`，内核上限 `544`），补齐 `/private/var/mobile/Library/{FrontBoard,SpringBoard,ControlCenter}`。下一步：将 `/var/mobile/Library` 接到可写内存层并补齐 `RunningBoard` 断言域 plist，以打通点击拉起 `Preferences.app`。
+
+详见 [V283 里程碑摘要与实机截图](diagnostics/ios16-20F66-v283/README.md)。
+
+## 既往里程碑：2026-12-13（V243：G0345D 首次点亮真实 iOS 16.5 实机画面！）
 
 G0345D 纯易失性内存引导（零分区写入，XNU `8796.121.2` + **13 个原版 20F66 donor kext** + MockFS v3 `480` 节点 CPG 内存根文件系统）已实现 **iOS 16.5（20F66）`SpringBoard` 满屏实时像素直出**：
 
