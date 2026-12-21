@@ -5,8 +5,6 @@
 - **Mode**: Pure volatile RAM boot only (`flash: false`, zero persistent writes)
 - **OS Target**: iPhone iOS 16.5 build `20F66` / Darwin 22.5.0 (XNU `8796.121.2` + 13 authentic 20F66 donor kexts)
 
-![G0345D iOS 16.5 SpringBoard desktop](stable-final.png)
-
 ## Milestones Verified on Real Silicon (V244 → V283)
 
 ### 1. Full-Color iOS 16.5 `SpringBoard` Desktop
