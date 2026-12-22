@@ -1,49 +1,46 @@
-# GREE G0345D · 主线 Linux
+# Gree G0345D · 主线 Linux (Mainline Linux)
 
-MSM8996 · Linux 7.3.8 · Debian 13.8 arm64 · L020 / 2026-12-13
+MSM8996 (Snapdragon 820) · Linux `7.3.8-g0345d-key1` · Debian 13 (Trixie) ARM64 · Denial Mobile `0.7.6-1` · **v1.0 / 2026-12-22**
 
-This branch contains the device-specific Linux sources and UEFI changes. Single-core RAM boot reached Debian userspace on hardware. Sustained SMP resets remain unresolved. The upstream kernel, vendor firmware, device images and private evidence are excluded.
+本分支保存格力 G0345D 主线 Linux 移植的板级源码、配置脚本、构建说明与分发线刷脚本。上游内核源码、厂商专有固件、设备镜像和个人敏感信息均不包含在仓库中。
 
-## 当前进度
+## 当前状态（v1.0）
 
-实机通过原厂引导程序、EDK2 和 Linux EFI stub 进入内存中的 Debian，simplefb 显示 1080 × 2160，行跨度 3240 字节。诊断 PID 1 自动打印结果。看到 Shell 提示符不代表已有交互输入。暂用 maxcpus=1。未启用 Linux USB、网络或块设备。
+设备已可独立冷启动进入 **Debian 13 ARM64 + Denial Mobile `0.7.6-1`** 桌面，可作为便携轻量 Linux 终端 / 桌面机使用。
 
-| 阶段 | 实机观察 |
+| 类别 | 已验证功能 |
 | --- | --- |
-| L006–L008 | 确认启动内存布局，处理 RAM 盘与显示缓冲区重叠，单核进入 Debian |
-| L009–L012 | 多核配置下出现复位，延迟上线 CPU 1 成功后仍重启 |
-| L013–L014 | 双核运行约 5 或 10 秒后恢复单核，后续心跳正常 |
-| L015–L016 | 四核执行掩码 0F。分别在 +15s 和 +30s 上线，末帧约 +34s 和 +49s，随后重启 |
-| L017 | 四核约 15 秒后恢复单核，心跳超过 +90s |
-| L018 | 仅增加 CPU 1 仍然复位。末帧时间不能确定复位时刻或原因 |
-| L019 | 单核枚举版本，仅离线验证 |
-| L020 | 实机两次枚举均显示 APCS、RPM proc、GLINK RPM、SMD RPM、RPM clock 和 GCC 各绑定一个设备，心跳 +95s，uptime 100s |
+| 启动与存储 | 独立冷启、`userdata` (~55 GiB ext4) 持久化、UFS HS-G3、双级 Swap（2 GiB `zram0` `lzo-rle` + 3 GiB `system` 物理分区） |
+| 桌面与 GPU | Denial Mobile `0.7.6-1` + `denial-plugin-manager`、Adreno 530 GPU 624 MHz 硬件加速、原生分辨率触控与手势、原生电源菜单 |
+| 常用应用与中文 | `foot`、`firefox-esr`（Wayland 原生）、`pcmanfm`、`mousepad`、`galculator`、`gpicview`、`xarchiver`、`htop`、`curl`、`nano`、`fonts-wqy-zenhei`、`fcitx5` + `Rime` 简体拼音 |
+| 性能与电源 | 四核 `schedutil` 动态调频、短按电源键 DPMS 熄屏/亮屏、墙充快充 (~1.08 A)、电脑 USB 500 mA 回插修复 |
+| 连接与外设 | Wi-Fi、蓝牙基础 (`H3`)、TFA9890 扬声器外放 (`A1`/PulseAudio)、USB Host/OTG/HID/Storage/VFAT/ConfigFS 内核栈 (`L115-usb`)、SLPI 传感器协处理器启动 |
+| 调试与分发 | `COM31` 串口调试命令（含免按键 `FASTBOOT`）、首次启动用户名与 `root` 密码交互向导 (`g0345d-firstboot`)、Windows/Linux 一键线刷脚本 |
 
-L020 的 RPM 调压器驱动绑定数为 0，尚未配置 PM8994 供电节点。GCC 有 sync_state pending 消息。下一步核实 [USB 与 PHY 关系](experiments/L020-probe/usb-dt.json) 和电源依赖。没有验证 USB 枚举或供电。上表来自本地实验记录，发布分支本身没有上机测试。
+### 已知限制
+- **手电筒 (`pmic@3:0xd300`)**：可被 Denial 快捷开关识别并点亮，但硬件 Flash 模式 `0xd340` 安全计时器上限约 1.28 秒后自动熄灭（待后续切常亮模式）。
+- **振动马达 (`pmic@3:0xc000`)**：驱动节点与寄存器读写已通，但 `PLAY_REG` (`0xc070`) 触发未起振。
+- **传感器 (`SLPI`)**：协处理器固件已拉起并处于 `running`，用户态传感器桥接尚未接入。
+- **手机专项**：蜂窝基带/通话/短信、摄像头、指纹、GPS 尚未适配。
+- **系统服务**：当前桌面会话以 `root` 运行，尚未完整启用 `systemd` / `logind`；完整 `s2idle` 休眠尚未常驻接入电源菜单。
 
-## 源码入口
+## 主要源码目录
 
-- [Linux 源码锁定记录](sources.lock) 和 [板级补丁](patches/0001-arm64-dts-qcom-add-gree-g0345d.patch)
-- [内核配置](experiments/L020-probe/kernel.config)、[简单帧缓冲区覆盖](configs/l003-simplefb.dtso)、[PID 1](debian/init-l020.c)
-- [EFI 启动](experiments/L020-probe/src/Launch.c)、[固件校验](experiments/L020-probe/src/Check.c) 和 [UEFI 补丁](patches/uefi)
-- [诊断迭代](debian)、[实验源码](experiments)、[离线工具](scripts)
+- [`experiments/L123-torch/`](experiments/L123-torch/) — 当前已固化 `boot` 分区对应的完整板级源码与构建脚本：
+  - `g0345d.c`（DRM/DPMS 与背光控制）、`pmic3.inc`（PMI8994 闪光灯与振动）、`usb.inc`（USB 充电与 PC 500 mA 回插修复）
+  - `init.c`（早期 PID 1 与串口命令含 `FASTBOOT`/`VIBE`/`TORCH`）
+  - `kernel.sh`、`check-config.py`、`ufs-ro.config`、`auto.sh`、`mobile.sh`、`build.py`
+- [`experiments/L107-dpms/`](experiments/L107-dpms/) — 短按电源键 DPMS 熄屏/亮屏修复说明
+- [`experiments/L115-usb/`](experiments/L115-usb/) — USB Host/OTG/ConfigFS/VFAT 内核栈说明与配置策略
+- [`release-tools/`](release-tools/) — v1.0 分发线刷包脚本与说明（`flash.bat`、`flash.sh`、`README.md`、`SHA256SUMS.txt`）
+- 历史阶段（`L006–L020`）：保留在 [`experiments/`](experiments/) 与 [`patches/`](patches/) 供追溯。
 
-## 内核构建
+## v1.0 分发包校验值（镜像不入库，按需自行构建或通过 Release 下载）
 
-在 Linux 文件系统工作目录内，准备与 sources.lock 一致的干净 linux-7.3.8 源码，先核对上游签名和摘要。使用 Bash、Make、AArch64 GCC、binutils、dtc、fdtoverlay、flex、bison、bc 和内核构建依赖。从本目录执行一次板级补丁。
-
-```bash
-export LINUX_WORK="$HOME/g0345d-linux-work"
-patch -d "$LINUX_WORK/linux-7.3.8" -p1 < patches/0001-arm64-dts-qcom-add-gree-g0345d.patch
-bash scripts/kernel-l020.sh "$LINUX_WORK/l020"
+```text
+15e57d381c2979d58b6d3023c973e7c0d586ddf07a948b7d068bbc2d43e82a80  boot.img
+6dcd5af0ccccdecb9267ff6c2cdf7e16b2cbde9aeec9d87a773c73e429100f7f  system-swap-3g.sparse
+e982e45c11d1d0b554b7894ea95f544565681cbdd751694008a7d490f1f7fa19  userdata.sparse
 ```
 
-输出 Image、kernel.config、simplefb.dtbo 和 l003.dtb。板级描述仅适用于实验启动链。裸板 DTB 不能替代引导阶段的内存保留和启动参数交接。
-
-## 重现边界
-
-Debian 基础层锁定于 debian/sources.lock。build-debian-rootfs.py 生成基础归档。build-l020-initramfs.py 需要校验匹配的 L002 XZ 归档。fat-l020.py 在 24 MiB FAT 内保留压缩配置。相关摘要用于识别构建差异。
-
-固件脚本保留实验流程，依赖外部 EDK2 源码快照、配套工具和 L006 私有输入。公开版已替换本机路径，构建记录及二进制哈希可能变化。缺少对应输入时校验会停止。没有发布可刷写包或真机发送脚本。虚拟机测试需要 QEMU、AArch64 EFI、Pillow 和 Unicorn，虚拟平台无法验证手机电源和时钟。请勿将混合版本固件用于实机。
-
-原始设备照片、序列号、厂商二进制和缓存不随源码发布。各源文件和上游项目的许可声明继续适用。
+> 仅限格力 G0345D（MSM8996）使用，刷写会覆盖 `boot`、`system`、`userdata`，不会修改 `recovery`、`modem`、`persist`、`dsp`、`fsg` 和 GPT。
