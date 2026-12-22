@@ -61,12 +61,19 @@
   - Added `SurfaceWidth`/`SurfaceHeight` on `IOHIDEventDriver`.
   - Confirmed raw iOS 16.5 `IOHIDEventDriver` emitted `tp=2 m=0x7 cm=0x0 b=0 di=0`.
   - Enriched to `tp=3 (Hand) m=0x27 (Identity on down) cm=pmask (ChildEventMask) b=any (ButtonMask) di=1 (IsDisplayIntegrated)` — zero crashes across `r06_hidev_fix`, `r07_tap_settings`, `r08_sb_ipc`, `r09_sb_msg`.
-- **End-to-end `backboardd → SpringBoard` Mach IPC proof (`r08_sb_ipc`, `r09_sb_msg`)**:
+- **End-to-end `backboardd → SpringBoard` Mach IPC & `UIEventFetcher → SB#0` proof (`r08_sb_ipc`, `r09_sb_msg`, `r11_ev_snd`)**:
   - Instrumented `osfmk/ipc/mach_msg.c::mach_msg_receive_results()` to capture `msgh_size`/`msgh_id` and track `SB#0` (`tid=195`) separately from worker threads.
   - Each synthetic `Settings` tap (`680, 350`, down + up) woke `com.apple.uikit.eventfetch-thread` **exactly +2** (`ev: 43 → 45 → 47` in `r08_sb_ipc`; `13 → 14 → 15 → 16 → 17` in `r09_sb_msg`, `mr=0x00000000`, `sz=92`, `msgh_id=0x44`, `+0` when idle).
-  - Confirmed `SB#0` (`tid=195`) is alive and cycling (~85 receives/s: `main: 2019 → 7027`), eliminating kernel/driver/HID/`backboardd`/IPC as the cause of static icons.
+  - PID-independent `mach_msg` rcv/snd tracing (`r11_ev_snd`) proved `UIEventFetcher` forwards touches 1:1 to `SB#0` (`[SB-EVF] rcv=13→68, snd=13→70`, `+0` when idle), and `SpringBoard[4:195]` resets `[IdleTimer]` at the exact millisecond of the synthetic tap.
+  - Verified `com.apple.purplebuddy.plist` (`SetupDone: True`, `SetupFinishedAllSteps: True`, `ForceNoBuddy: True`) and `com.apple.springboard.plist` (`SBDontLockEver: True`, `SBDontLockAfterCrash: True`).
+- **`Applications/Spotlight.app` launch proof (`r12_spotlight`, `517 / 544` nodes)**:
+  - Added stock `20F66` `Spotlight`, `Info.plist`, `PkgInfo` (already in TrustCache offset `51860`).
+  - `UIKitApplication:com.apple.Spotlight` successfully spawned via `runningboardd + launchd` (`pid 21`), eliminating `Scene FBSceneManager/searchScreen` (`68 → 0`) and slashing `Spotlight launch failed` (`251 → 2`, **-99.2%**). (`Spotlight` itself exited `SIGSEGV` ~27s later due to minimal 3-file bundle; `SpringBoard` remained stable with `0` crashes.)
+  - Eliminated `searchScreen` retry storm as the blocker for `SpringBoard` icon taps.
 
 ## Verification Artifacts (Local, Ignored by Git)
+- `r12_spotlight.log`: `image_sha256: 45114d254ccfc3111d2fb9df54e2c1424933ad394395e6a157bbfae7ff7552da`, `cpg_crc32: 8059842b`, `517` nodes, `searchScreen: 0`, `Spotlight launch failed: 2`, `UIKitApplication:com.apple.Spotlight` spawned (`pid 21`), `vs=6304`.
+- `r11_ev_snd.log`: `image_sha256: 7a99640291fa20e7b3babcb2cd58fb28780cf6685aac5a66afd4b90f8e8eaa37`, `[SB-EVF] rcv=13→68, snd=13→70`, `[IdleTimer]` fired on synthetic tap.
 - `r09_sb_msg.log`: `image_sha256: 8d24a49c39db75d699af4cbd74cb6fa4b02a76687cf525b30ec2998cd22feaa`, `cpg_crc32: 7da2dba4`, `ev: 13→14→15→16→17 (+2/tap)`, `sz=92`, `id=0x44`, `SB#0 tid=195`.
 - `r08_sb_ipc.log`: `image_sha256: 3b752df086dbca51251a61b50b973ff9480158d1cd0fcf7ab80762fdbd4f5f61`, `ev: 43→45→47 (+2/tap)`, `mr=0x00000000`.
 - `r07_tap_settings.log`: `image_sha256: 88fb6a82713b6e095529b0097f3e580d6766f4d1d1585c12609540bf55a357dc`, `P1 tp=3 m=0x27 cm=0x27 r=1 t=1 id=2 b=1 c=1 di=1`.
