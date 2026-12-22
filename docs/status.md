@@ -18,8 +18,12 @@ Updated 2026-12-22. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
   `nm_quad.hpp::linear_resolve()` reduced `1080×1920 ← 1242×2208` from
   `2,399.16 ms` → **`258.88 ms`** avg (`3,435.20 ms` → `405.32 ms` max, `0`
   crashes, `11,043,320` host pixels verified).
-- **Next**: trace why `SpringBoard` stays visually static on clean touch events
-  and does not launch `Preferences.app`.
+- **Widget-free desktop, `QUP v2` fix, `IOHIDEvent` alignment & `SB-IPC` proof**:
+  - `--icons-only` eliminated `Scene com.apple.chrono` (`7,028 → 0`).
+  - `QUP v2` write sequence (`kNoInput` + `PAUSE` + `BUS_ACTIVE == 0` + clear + 3× retry, aligned with `UniXNU-lumia950xl`) fixed silent `F01_CTRL` write failure (`post_st=0x81 post_ctrl=0x00 st=0x4300` → **`post_st=0x00 post_ctrl=0x04 st=0x00000000`**, `i2cerr=0`).
+  - `IOHIDEventDriver::dispatchEvent` (`vtable[198]`) now enriches raw iOS 16.5 events to `tp=3 (Hand) m=0x27 (Identity) cm=pmask b=any di=1` + `SurfaceWidth/Height`.
+  - `mach_msg_receive_results()` tracing (`r08_sb_ipc`, `r09_sb_msg`) proved every tap wakes `com.apple.uikit.eventfetch-thread` **exactly +2** (`ev: 13→14→15→16→17`, `mr=0`, `sz=92`, `msgh_id=0x44`, `+0` when idle) while `SB#0` (`tid=195`) cycles normally (~85 receives/s).
+- **Next**: trace `SpringBoard` / `UIKit` userland after `UIEventFetcher` receives `id=0x44` (why taps at `(680, 350)` still do not launch `/Applications/Preferences.app`, and `Spotlight` / `searchScreen` retries).
 - See [V284 milestone summary](../diagnostics/ios16-20F66-v284/README.md).
 
 ## V283 desktop, Adreno 530v3 GPU, boot logo & touch checkpoint: 2026-12-21

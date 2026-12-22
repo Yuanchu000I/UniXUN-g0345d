@@ -44,11 +44,32 @@
 | **2-row L1 source cache (`rowcache`)** | **`258.88 ms`** | **`405.32 ms`** | **`9.27×`** | **`0`** |
 
 ## Open Blockers (Next Steps)
-1. **Touch interaction on `SpringBoard`**: Touch events are now delivered cleanly (`0` drops, `60Hz` VSync, `pathsSeen: 1 2`), yet taps/swipes still leave the desktop visually static and do not launch `Preferences.app`. Next focus is tracing why `SpringBoard` does not react to delivered touch events (hit-testing / `UIKit` gesture dispatch / `SBApplicationController`).
+1. **`SpringBoard` / `UIKit` userland after `UIEventFetcher`**: The entire hardware → I2C → HID → `backboardd` → `SpringBoard` Mach IPC path is now verified end-to-end (exact `+2` wakeups per tap on `com.apple.uikit.eventfetch-thread`, `mr=0x00000000`), yet taps dead-center on `Settings` (`680, 350`) still do not launch `/Applications/Preferences.app` (confirmed present in `root-v283.cpg`). Next focus is tracing `UIEventFetcher` → `UIWindow` hit-testing / `SBIconController` and the `Spotlight` (`searchScreen`) retry loop.
 2. **Remaining slow CPU draws**: `1242×2208 ← 0x0 flags=60005` (`858.54 ms` avg, blended solid fill) and `flags=60004` (`121.28 ms` avg, opaque fill) still do direct `IOSurface` accesses.
 3. **`chronod` widget daemon**: investigate `initFileURLWithPath: nil string parameter` crash.
 4. **`CP_EXEC_CS` compute shader bilinear scaling (`mode=5/6`)** and **fullscreen `1080×2160`** (remove `inset=120`).
 
+### 4. Widget-Free Desktop, QUP v2 Fix, `IOHIDEvent` Alignment & End-to-End `SB-IPC` Proof
+- **`--icons-only` desktop (`root_delta.py --timer 1 --icons-only`)**: stripped empty widgets from `DefaultIconState*.plist`.
+  - `Scene com.apple.chrono`: `7,028 → 0`, log volume dropped to `9,119–9,561` lines; freed `SB#0` from `FBSceneWorkspace` deactivation storm.
+  - Panel `[FBP]` screenshot confirmed crisp `Photos`, `App Store`, `Settings` (panel bbox `x=606..752, y=268..458`), and Dock (`Phone`, `Safari`, `Messages`).
+- **Synaptics `QUP v2` I2C write fix** (aligned with `UniXNU-lumia950xl` `NativeTouch.cpp`):
+  - Added `kNoInput` (`1<<7`), `PAUSE` before FIFO write, `BUS_ACTIVE == 0` check, post-transfer `I2C_STATUS`/`ERROR_FLAGS`/`OPERATIONAL` clears, and 3× retry.
+  - Before: `[TOUCH-F01] cfg rc=1 post_st=0x81 post_ctrl=0x00 st=0x4300` (silent write failure).
+  - After: **`[TOUCH-F01] cfg rc=1 post_st=0x00 post_ctrl=0x04 st=0x00000000`**, `i2cerr=0`, `TOUCH-ERR: 0`, `TOUCH-REC: 0`.
+- **`IOHIDEventDriver::dispatchEvent` field alignment** (`vtable[198]` wrapper, aligned with `UniXNU-lumia950xl` `NativeHID.cpp`):
+  - Added `SurfaceWidth`/`SurfaceHeight` on `IOHIDEventDriver`.
+  - Confirmed raw iOS 16.5 `IOHIDEventDriver` emitted `tp=2 m=0x7 cm=0x0 b=0 di=0`.
+  - Enriched to `tp=3 (Hand) m=0x27 (Identity on down) cm=pmask (ChildEventMask) b=any (ButtonMask) di=1 (IsDisplayIntegrated)` — zero crashes across `r06_hidev_fix`, `r07_tap_settings`, `r08_sb_ipc`, `r09_sb_msg`.
+- **End-to-end `backboardd → SpringBoard` Mach IPC proof (`r08_sb_ipc`, `r09_sb_msg`)**:
+  - Instrumented `osfmk/ipc/mach_msg.c::mach_msg_receive_results()` to capture `msgh_size`/`msgh_id` and track `SB#0` (`tid=195`) separately from worker threads.
+  - Each synthetic `Settings` tap (`680, 350`, down + up) woke `com.apple.uikit.eventfetch-thread` **exactly +2** (`ev: 43 → 45 → 47` in `r08_sb_ipc`; `13 → 14 → 15 → 16 → 17` in `r09_sb_msg`, `mr=0x00000000`, `sz=92`, `msgh_id=0x44`, `+0` when idle).
+  - Confirmed `SB#0` (`tid=195`) is alive and cycling (~85 receives/s: `main: 2019 → 7027`), eliminating kernel/driver/HID/`backboardd`/IPC as the cause of static icons.
+
 ## Verification Artifacts (Local, Ignored by Git)
+- `r09_sb_msg.log`: `image_sha256: 8d24a49c39db75d699af4cbd74cb6fa4b02a76687cf525b30ec2998cd22feaa`, `cpg_crc32: 7da2dba4`, `ev: 13→14→15→16→17 (+2/tap)`, `sz=92`, `id=0x44`, `SB#0 tid=195`.
+- `r08_sb_ipc.log`: `image_sha256: 3b752df086dbca51251a61b50b973ff9480158d1cd0fcf7ab80762fdbd4f5f61`, `ev: 43→45→47 (+2/tap)`, `mr=0x00000000`.
+- `r07_tap_settings.log`: `image_sha256: 88fb6a82713b6e095529b0097f3e580d6766f4d1d1585c12609540bf55a357dc`, `P1 tp=3 m=0x27 cm=0x27 r=1 t=1 id=2 b=1 c=1 di=1`.
+- `r06_hidev_fix.log`, `r05_hidev_diag.log`, `r04_sb_info.log`, `r03_qupv2_swipe.log`, `v284-qupv2-surf-360s-20261222.log`, `v284-icons-only-touch-360s-20261222.log`.
 - `v284-rowcache-360s-20261222.log`: `image_sha256: a90c72121a53d051debab1c6969d1d1b4fb24216c1cd3c99735604215940b197`, `cpg_crc32: b012d7a2`, `513` nodes, `0` crashes, `0` dropped events, `vs=5,955`.
 - `r02_speed.log` (GPT baseline), `v284-fastlin-360s-20261222.log`, `v283-sel57-360s-20261222.log`, `v283-fbcall-diag-360s-20261222.log`, `v283-vartmp-nochrono-360s-20261222.log`, `v283-chronod-sleepd-360s-20261222.log`, `v283-pkd-touchrec-360s-20261222.log`, `v283-pkd-360s-20261222.log`, `v283-mobile-uid-rbs-360s-20261222.log`.
