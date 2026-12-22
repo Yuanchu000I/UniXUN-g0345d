@@ -6,7 +6,18 @@
 20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
 尚未完成完整图形界面启动。
 
-## 最新实机里程碑：2026-12-21（V283：彩色桌面、Adreno 530v3 GPU、Apple 开机 Logo 与 120Hz 四指触控）
+## 最新实机里程碑：2026-12-22（V284：60Hz VSync、零丢包触控、LifecyclePolicy/pkd/sleepd 与 9.27× 缩放加速）
+
+G0345D 纯易失性内存引导（`flash: false`，零分区写入）已完成 **60Hz 真 VSync 点亮**、**HID 零丢包投递**、**`SpringBoard` 风暴清理（-73.4%）** 与 **全屏缩放 `9.27×` 实机加速**：
+
+- **权限与守护进程（`513 / 544` 节点）**：`mockfs_mobile_cache_dir()` 放宽至 `/private/var/mobile` 与 `/private/var/tmp` 全部可写目录归属 `501:501`（`SQLITE_CANTOPEN` / `Code=513` / `EACCES` 全部清零）；补齐原版 `20F66` `LifecyclePolicy` / `RunningBoard` 域策略 plist（`RBSAssertionErrorDomain` `98 → 0`）、`pkd`（`35,650 → 25`）、`sleepd`（`6,119 → 0`）。
+- **60Hz 真 VSync 与零丢包触控**：`com.apple.backboardd.plist` 开启 `CA_FORCE_TIMER=1` 后触发 `[FB-NTFY64]` / `[FB-SEL72]`（`vs=0 → 5,955 / 0x00000000`），`kIOReturnOverrun (0xe00002e8)` 丢包清零（`ev=227 / ntf=227`）；补齐 Synaptics `gpio89` 自动复位恢复、`20 ms` 稳定延迟及 `IOMobileFramebuffer` `sel=57 → 6`。
+- **全屏缩放 `9.27×` 加速**：`nm_quad.hpp::linear_resolve()` 新增 2 行栈上 L1 源缓存（`sy & 1`）与按行 `memcpy`，实机 `1080×1920 ← 1242×2208` 从 `2,399.16 ms` → **`258.88 ms`** 平均（最大 `3,435.20 ms` → `405.32 ms`，`0` 崩溃，宿主 `11,043,320` 像素全过）。
+- **下一步**：排查 `SpringBoard` 在 60Hz VSync 与零丢包触控下仍无点击/滑动响应、未拉起 `Preferences.app` 的原因。
+
+详见 [V284 里程碑摘要](diagnostics/ios16-20F66-v284/README.md)。
+
+## 既往里程碑：2026-12-21（V283：彩色桌面、Adreno 530v3 GPU、Apple 开机 Logo 与 120Hz 四指触控）
 
 G0345D 纯易失性内存引导（`flash: false`，零分区写入）现已直接显示 **iOS 16.5（20F66）彩色 `SpringBoard` 桌面**，配备纯净 Apple 开机动画、**Adreno 530v3 硬件 GPU 渲染**和 **Synaptics 120Hz 四指多点触控**：
 

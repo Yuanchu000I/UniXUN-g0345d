@@ -7,7 +7,18 @@ build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-21 (V283: Full-Color Desktop, Adreno 530v3 GPU, Apple Boot Logo & 120Hz Multi-Touch)
+## Current checkpoint — 2026-12-22 (V284: 60Hz VSync, Zero-Drop Touch, LifecyclePolicy/pkd/sleepd & 9.27× Faster Scaling)
+
+Real-hardware volatile RAM boots on G0345D (`flash: false`, zero persistent writes) now run **real 60Hz VSync**, **zero-drop HID event delivery**, quiet `SpringBoard` daemons (`-73.4%` log volume), and **`9.27×` faster full-screen display scaling**:
+
+- **Permissions & daemons (`513 / 544` nodes)**: Generalized `mockfs_mobile_cache_dir()` so writable dirs under `/private/var/mobile` and `/private/var/tmp` belong to `501:501` (`SQLITE_CANTOPEN` / `Code=513` / `EACCES` → `0`). Added stock `20F66` `LifecyclePolicy` / `RunningBoard` domain plists (`Could not find plist` / `RBSAssertionErrorDomain` → `0`), `pkd` (`35,650 → 25`), and `sleepd` (`6,119 → 0`).
+- **60Hz VSync & zero-drop touch**: `CA_FORCE_TIMER=1` in `com.apple.backboardd.plist` activated `[FB-NTFY64]` / `[FB-SEL72]` (`vs=0 → 5,955 / 0x00000000`) and eliminated `kIOReturnOverrun (0xe00002e8)` drops (`ev=227 / ntf=227`). Added Synaptics `gpio89` auto-recovery and `20 ms` settle delay; fixed `IOMobileFramebuffer` `sel=57` fallback (`0 → 6`).
+- **`9.27×` faster scaling**: Added a 2-row L1 source cache (`sy & 1`) + bulk row `memcpy` in `nm_quad.hpp::linear_resolve()`, cutting `1080×1920 ← 1242×2208` from `2,399.16 ms` → **`258.88 ms`** avg (`3,435.20 ms` → `405.32 ms` max, `0` crashes, `11,043,320` host pixels verified).
+- **Next**: Trace why `SpringBoard` still stays visually static / does not launch `Preferences.app` despite clean 60Hz VSync and zero-drop touch delivery.
+
+See the [V284 milestone summary](diagnostics/ios16-20F66-v284/README.md).
+
+## Previous checkpoint — 2026-12-21 (V283: Full-Color Desktop, Adreno 530v3 GPU, Apple Boot Logo & 120Hz Multi-Touch)
 
 Real-hardware volatile RAM boots on G0345D (`flash: false`, zero persistent
 writes) now boot straight into a **full-color iOS 16.5 (`20F66`) `SpringBoard`

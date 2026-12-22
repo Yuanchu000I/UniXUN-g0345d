@@ -1,7 +1,26 @@
 # G0345D port status
 
-Updated 2026-12-21. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+Updated 2026-12-22. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0.
+
+## V284 60Hz VSync, zero-drop touch & 9.27× scaling checkpoint: 2026-12-22
+
+- **Permissions & daemons (`513 / 544` nodes)**: `/private/var/mobile` and
+  `/private/var/tmp` writable dirs owned by `501:501` (`SQLITE_CANTOPEN` /
+  `Code=513` / `EACCES` → `0`). Added stock `20F66` `LifecyclePolicy` /
+  `RunningBoard` domain plists (`RBSAssertionErrorDomain` `98 → 0`), `pkd`
+  (`35,650 → 25`), and `sleepd` (`6,119 → 0`). Log volume `-73.4%`.
+- **60Hz VSync & zero-drop touch**: `CA_FORCE_TIMER=1` activated
+  `[FB-NTFY64]` / `[FB-SEL72]` (`vs=0 → 5,955 / 0x00000000`) and eliminated
+  `kIOReturnOverrun (0xe00002e8)` drops (`ev=227 / ntf=227`). Added Synaptics
+  `gpio89` auto-recovery, `20 ms` settle delay, and `IOMFB sel=57 → 6`.
+- **`9.27×` faster scaling**: 2-row L1 source cache (`sy & 1`) in
+  `nm_quad.hpp::linear_resolve()` reduced `1080×1920 ← 1242×2208` from
+  `2,399.16 ms` → **`258.88 ms`** avg (`3,435.20 ms` → `405.32 ms` max, `0`
+  crashes, `11,043,320` host pixels verified).
+- **Next**: trace why `SpringBoard` stays visually static on clean touch events
+  and does not launch `Preferences.app`.
+- See [V284 milestone summary](../diagnostics/ios16-20F66-v284/README.md).
 
 ## V283 desktop, Adreno 530v3 GPU, boot logo & touch checkpoint: 2026-12-21
 
