@@ -7,14 +7,15 @@ build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-22 (V284: 60Hz VSync, Zero-Drop Touch, LifecyclePolicy/pkd/sleepd & 9.27× Faster Scaling)
+## Current checkpoint — 2026-12-23 (V284: Interactive Touch Launching `Preferences.app`, L1 Scalar `nm_quad`, & Native Full-Screen `1080×2160`)
 
-Real-hardware volatile RAM boots on G0345D (`flash: false`, zero persistent writes) now run **real 60Hz VSync**, **zero-drop HID event delivery**, quiet `SpringBoard` daemons (`-73.4%` log volume), and **`9.27×` faster full-screen display scaling**:
+Real-hardware volatile RAM boots on G0345D (`flash: false`, zero persistent writes) now run **native `1:1` edge-to-edge full-screen `1080×2160`**, **interactive `SpringBoard` touch launching `com.apple.Preferences`**, **60Hz VSync**, **zero-drop HID event delivery**, and **L1-cached `volatile` scalar `IOSurface` rendering**:
 
-- **Permissions & daemons (`513 / 544` nodes)**: Generalized `mockfs_mobile_cache_dir()` so writable dirs under `/private/var/mobile` and `/private/var/tmp` belong to `501:501` (`SQLITE_CANTOPEN` / `Code=513` / `EACCES` → `0`). Added stock `20F66` `LifecyclePolicy` / `RunningBoard` domain plists (`Could not find plist` / `RBSAssertionErrorDomain` → `0`), `pkd` (`35,650 → 25`), and `sleepd` (`6,119 → 0`).
-- **60Hz VSync & zero-drop touch**: `CA_FORCE_TIMER=1` in `com.apple.backboardd.plist` activated `[FB-NTFY64]` / `[FB-SEL72]` (`vs=0 → 5,955 / 0x00000000`) and eliminated `kIOReturnOverrun (0xe00002e8)` drops (`ev=227 / ntf=227`). Added Synaptics `gpio89` auto-recovery and `20 ms` settle delay; fixed `IOMobileFramebuffer` `sel=57` fallback (`0 → 6`).
-- **`9.27×` faster scaling**: Added a 2-row L1 source cache (`sy & 1`) + bulk row `memcpy` in `nm_quad.hpp::linear_resolve()`, cutting `1080×1920 ← 1242×2208` from `2,399.16 ms` → **`258.88 ms`** avg (`3,435.20 ms` → `405.32 ms` max, `0` crashes, `11,043,320` host pixels verified).
-- **Next**: Trace why `SpringBoard` still stays visually static / does not launch `Preferences.app` despite clean 60Hz VSync and zero-drop touch delivery.
+- **Touch hit-test fix & `Preferences.app` launch (`r14`–`r17`)**: Fixed Synaptics `QUP v2` writes (`i2cerr=0`), aligned `IOHIDEventDriver::dispatchEvent` fields (preserving 16.16 `IOFixed` X/Y), and removed the custom `IOMFBUUID` on the built-in display so `backboardd`'s `isMainDisplayUUID(nil)` check succeeds—eliminating `{nan, nan}` coordinates and launching `UIKitApplication:com.apple.Preferences` on tap (`0` crashes).
+- **L1-cached `nm_quad.hpp` with `volatile` scalar `IOSurface` I/O (`r18`–`r21`)**: Added 2-row L1 `src` + 1-row L1 `dst` caching and `__attribute__((noinline))` `volatile uint32_t` `load_row_scalar()`/`store_row_scalar()` helpers to prevent `clang++ -O2` from emitting `_platform_memmove` (`SIGBUS`) on WC `IOSurface` memory—doubling frame swaps (`23 → 51`, `0` crashes, `208` bit-exact host test cases).
+- **Native `1:1` full-screen `1080×2160` (`r22`)**: Updated `IOMobileFramebuffer` height `1920 → 2160` (`inset=0`), bypassing iPhone Plus `1242×2208` downscaling completely (`flags=0x06000c` `9 → 0`, log volume `-42%` to `5,350` lines, `vs=6,409/0x00000000`, `0` core crashes, `com.apple.Preferences` launched on tap).
+- **Permissions, daemons & 60Hz VSync (`517 / 544` nodes)**: `/private/var/mobile` and `/private/var/tmp` owned by `501:501` (`SQLITE_CANTOPEN`/`EACCES` → `0`); added stock `20F66` `LifecyclePolicy`/`RunningBoard` domain plists, `pkd`, `sleepd`, and `Spotlight.app`; `CA_FORCE_TIMER=1` enabled 60Hz VSync and eliminated `kIOReturnOverrun` drops.
+- **Next**: Live manual touch testing (Home Screen swiping & `Settings` submenus), 64-bit `volatile uint64_t` scalar row I/O, and profiling remaining `flags=0x060008` / `0x060005` CPU draws.
 
 See the [V284 milestone summary](diagnostics/ios16-20F66-v284/README.md).
 

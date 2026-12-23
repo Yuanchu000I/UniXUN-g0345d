@@ -6,14 +6,15 @@
 20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
 尚未完成完整图形界面启动。
 
-## 最新实机里程碑：2026-12-22（V284：60Hz VSync、零丢包触控、LifecyclePolicy/pkd/sleepd 与 9.27× 缩放加速）
+## 最新实机里程碑：2026-12-23（V284：触控拉起 `Preferences.app`、L1 标量 `nm_quad` 优化与原生 `1080×2160` 全屏）
 
-G0345D 纯易失性内存引导（`flash: false`，零分区写入）已完成 **60Hz 真 VSync 点亮**、**HID 零丢包投递**、**`SpringBoard` 风暴清理（-73.4%）** 与 **全屏缩放 `9.27×` 实机加速**：
+G0345D 纯易失性内存引导（`flash: false`，零分区写入）已完成 **原生 `1:1` 无黑边 `1080×2160` 全屏显示**、**`SpringBoard` 触控点击拉起 `com.apple.Preferences`**、**60Hz 真 VSync**、**HID 零丢包投递** 与 **L1 缓存 `volatile` 标量 `IOSurface` 渲染优化**：
 
-- **权限与守护进程（`513 / 544` 节点）**：`mockfs_mobile_cache_dir()` 放宽至 `/private/var/mobile` 与 `/private/var/tmp` 全部可写目录归属 `501:501`（`SQLITE_CANTOPEN` / `Code=513` / `EACCES` 全部清零）；补齐原版 `20F66` `LifecyclePolicy` / `RunningBoard` 域策略 plist（`RBSAssertionErrorDomain` `98 → 0`）、`pkd`（`35,650 → 25`）、`sleepd`（`6,119 → 0`）。
-- **60Hz 真 VSync 与零丢包触控**：`com.apple.backboardd.plist` 开启 `CA_FORCE_TIMER=1` 后触发 `[FB-NTFY64]` / `[FB-SEL72]`（`vs=0 → 5,955 / 0x00000000`），`kIOReturnOverrun (0xe00002e8)` 丢包清零（`ev=227 / ntf=227`）；补齐 Synaptics `gpio89` 自动复位恢复、`20 ms` 稳定延迟及 `IOMobileFramebuffer` `sel=57 → 6`。
-- **全屏缩放 `9.27×` 加速**：`nm_quad.hpp::linear_resolve()` 新增 2 行栈上 L1 源缓存（`sy & 1`）与按行 `memcpy`，实机 `1080×1920 ← 1242×2208` 从 `2,399.16 ms` → **`258.88 ms`** 平均（最大 `3,435.20 ms` → `405.32 ms`，`0` 崩溃，宿主 `11,043,320` 像素全过）。
-- **下一步**：排查 `SpringBoard` 在 60Hz VSync 与零丢包触控下仍无点击/滑动响应、未拉起 `Preferences.app` 的原因。
+- **触控坐标修复与拉起 `Preferences.app`（`r14`–`r17`）**：修复 Synaptics `QUP v2` 写入（`i2cerr=0`），对齐 `IOHIDEventDriver::dispatchEvent` 字段（保留 16.16 `IOFixed` X/Y），并移除内置屏自定义 `IOMFBUUID` 使 `backboardd` 的 `isMainDisplayUUID(nil)` 校验通过——彻底消除 `{nan, nan}` 坐标，点击图标成功拉起 `UIKitApplication:com.apple.Preferences`（`0` 崩溃）。
+- **`nm_quad.hpp` L1 缓存与 `volatile` 标量 `IOSurface` I/O（`r18`–`r21`）**：新增 2 行 L1 `src` + 1 行 L1 `dst` 缓存及 `__attribute__((noinline))` `volatile uint32_t` `load_row_scalar()`/`store_row_scalar()`，避免 `clang++ -O2` 将循环降级为 `_platform_memmove` 触发 WC 内存 `SIGBUS`；实机 `swaps` 翻倍（`23 → 51`，`0` 崩溃，`208` 组宿主用例逐像素比对通过）。
+- **原生 `1:1` 全屏 `1080×2160`（`r22`）**：将 `IOMobileFramebuffer` 高度由 `1920 → 2160`（`inset=0`），彻底绕过 iPhone Plus `1242×2208` 下采样（`flags=0x06000c` `9 → 0`，日志再降 `-42%` 至 `5,350` 行，`vs=6,409/0x00000000`，核心 `0` 崩溃，点击正常拉起 `com.apple.Preferences`）。
+- **权限、守护进程与 60Hz VSync（`517 / 544` 节点）**：`/private/var/mobile` 与 `/private/var/tmp` 可写目录归属 `501:501`（`SQLITE_CANTOPEN`/`EACCES` 清零）；补齐原版 `20F66` `LifecyclePolicy`/`RunningBoard` 域策略 plist、`pkd`、`sleepd` 与 `Spotlight.app`；开启 `CA_FORCE_TIMER=1` 点亮 60Hz VSync 并清零 `kIOReturnOverrun` 丢包。
+- **下一步**：真机手指直接滑动桌面与点击 `Settings` 子菜单验证、将 `load_row_scalar`/`store_row_scalar` 升级为 64 位对齐 `volatile uint64_t` 读写，并优化剩余 `flags=0x060008` / `0x060005` 绘制耗时。
 
 详见 [V284 里程碑摘要](diagnostics/ios16-20F66-v284/README.md)。
 

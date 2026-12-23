@@ -1,30 +1,38 @@
 # G0345D port status
 
-Updated 2026-12-22. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+Updated 2026-12-23. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0.
 
-## V284 60Hz VSync, zero-drop touch & 9.27× scaling checkpoint: 2026-12-22
+## V284 interactive touch (`Preferences.app`), L1 scalar `nm_quad` & native `1080×2160` full-screen checkpoint: 2026-12-23
 
-- **Permissions & daemons (`513 / 544` nodes)**: `/private/var/mobile` and
+- **Permissions & daemons (`513 → 517 / 544` nodes)**: `/private/var/mobile` and
   `/private/var/tmp` writable dirs owned by `501:501` (`SQLITE_CANTOPEN` /
   `Code=513` / `EACCES` → `0`). Added stock `20F66` `LifecyclePolicy` /
   `RunningBoard` domain plists (`RBSAssertionErrorDomain` `98 → 0`), `pkd`
-  (`35,650 → 25`), and `sleepd` (`6,119 → 0`). Log volume `-73.4%`.
-- **60Hz VSync & zero-drop touch**: `CA_FORCE_TIMER=1` activated
-  `[FB-NTFY64]` / `[FB-SEL72]` (`vs=0 → 5,955 / 0x00000000`) and eliminated
-  `kIOReturnOverrun (0xe00002e8)` drops (`ev=227 / ntf=227`). Added Synaptics
-  `gpio89` auto-recovery, `20 ms` settle delay, and `IOMFB sel=57 → 6`.
-- **`9.27×` faster scaling**: 2-row L1 source cache (`sy & 1`) in
-  `nm_quad.hpp::linear_resolve()` reduced `1080×1920 ← 1242×2208` from
-  `2,399.16 ms` → **`258.88 ms`** avg (`3,435.20 ms` → `405.32 ms` max, `0`
-  crashes, `11,043,320` host pixels verified).
-- **Widget-free desktop, `QUP v2` fix, `IOHIDEvent` alignment & `SB-IPC` proof**:
-  - `--icons-only` eliminated `Scene com.apple.chrono` (`7,028 → 0`).
-  - `QUP v2` write sequence (`kNoInput` + `PAUSE` + `BUS_ACTIVE == 0` + clear + 3× retry, aligned with `UniXNU-lumia950xl`) fixed silent `F01_CTRL` write failure (`post_st=0x81 post_ctrl=0x00 st=0x4300` → **`post_st=0x00 post_ctrl=0x04 st=0x00000000`**, `i2cerr=0`).
-  - `IOHIDEventDriver::dispatchEvent` (`vtable[198]`) now enriches raw iOS 16.5 events to `tp=3 (Hand) m=0x27 (Identity) cm=pmask b=any di=1` + `SurfaceWidth/Height`.
-  - `mach_msg_receive_results()` & `mach_msg_trap_send()` tracing (`r08_sb_ipc`, `r09_sb_msg`, `r11_ev_snd`) proved `UIEventFetcher` receives every tap (`+2/tap`, `mr=0`, `sz=92`, `msgh_id=0x44`), forwards 1:1 to `SB#0` (`[SB-EVF] rcv=13→68, snd=13→70`), and resets `[IdleTimer]` at the exact millisecond of the tap. Confirmed `SetupDone: True` and `SBDontLockEver: True`.
-  - Added stock `20F66` `Applications/Spotlight.app` (`517 / 544` nodes, `r12_spotlight`): `UIKitApplication:com.apple.Spotlight` spawned via `runningboardd + launchd` (`pid 21`), eliminating `Scene FBSceneManager/searchScreen` (`68 → 0`) and slashing `Spotlight launch failed` (`251 → 2`, **-99.2%**).
-- **Next**: trace `SpringBoard` / `UIKit` `hitTest:` / `sendEvent:` (or test launching `Preferences.app` directly via `runningboardd`/`launchd` to confirm Settings rendering).
+  (`35,650 → 25`), `sleepd` (`6,119 → 0`), and `Applications/Spotlight.app`
+  (`searchScreen` `68 → 0`, `Spotlight launch failed` `251 → 2`, **-99.2%**).
+- **60Hz VSync, QUP v2 & zero-drop touch**: `CA_FORCE_TIMER=1` on `backboardd`
+  and `SpringBoard` activated 60Hz VSync (`vs=0 → 6,409 / 0x00000000`) and
+  eliminated `kIOReturnOverrun (0xe00002e8)` drops. Fixed Synaptics `QUP v2`
+  write sequence (`post_st=0x00 post_ctrl=0x04 st=0x00000000`, `i2cerr=0`) and
+  aligned `IOHIDEventDriver::dispatchEvent` (`tp=3`, `m=0x23`, stable `Index`,
+  `IOFixed` X/Y preserved).
+- **`{nan, nan}` touch fix & `Preferences.app` launch (`r17`)**: Removing the
+  custom `IOMFBUUID` on the built-in LCD fixed `backboardd`'s
+  `isMainDisplayUUID(nil)` check, eliminating `{nan, nan}` coordinates and
+  launching `UIKitApplication:com.apple.Preferences` on tap (`0` crashes).
+- **L1-cached `nm_quad.hpp` with `volatile` scalar `IOSurface` I/O (`r18`–`r21`)**:
+  Replaced `memcpy` / `_platform_memmove` on WC `IOSurface` buffers (which
+  caused `SIGBUS`) with `__attribute__((noinline))` `volatile uint32_t`
+  `load_row_scalar()` / `store_row_scalar()`, doubling frame swaps (`23 → 51`,
+  `0` crashes, `208` bit-exact host test cases).
+- **Native `1:1` edge-to-edge full-screen `1080×2160` (`r22`)**: Updated
+  `IOMobileFramebuffer` height `1920 → 2160` (`inset=0`), bypassing iPhone Plus
+  `1242×2208` downscaling completely (`flags=0x06000c` `9 → 0`, `5,350` log
+  lines `-42%`, `0` core crashes, `com.apple.Preferences` launched on tap).
+- **Next**: Live manual finger touch verification (Home Screen swipes &
+  `Settings` submenus), 64-bit aligned `volatile uint64_t` scalar row I/O, and
+  profiling remaining `flags=0x060008` / `0x060005` CPU draws.
 - See [V284 milestone summary](../diagnostics/ios16-20F66-v284/README.md).
 
 ## V283 desktop, Adreno 530v3 GPU, boot logo & touch checkpoint: 2026-12-21
