@@ -3,36 +3,43 @@
 Updated 2026-12-23. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0.
 
-## V284 interactive touch (`Preferences.app`), L1 scalar `nm_quad` & native `1080×2160` full-screen checkpoint: 2026-12-23
+## V284 live `Preferences.app` ("Settings"), locked 60 FPS Adreno 530v3 GPU & MDP5 BGRA8888 checkpoint: 2026-12-23
 
-- **Permissions & daemons (`513 → 517 / 544` nodes)**: `/private/var/mobile` and
-  `/private/var/tmp` writable dirs owned by `501:501` (`SQLITE_CANTOPEN` /
-  `Code=513` / `EACCES` → `0`). Added stock `20F66` `LifecyclePolicy` /
-  `RunningBoard` domain plists (`RBSAssertionErrorDomain` `98 → 0`), `pkd`
-  (`35,650 → 25`), `sleepd` (`6,119 → 0`), and `Applications/Spotlight.app`
-  (`searchScreen` `68 → 0`, `Spotlight launch failed` `251 → 2`, **-99.2%**).
-- **60Hz VSync, QUP v2 & zero-drop touch**: `CA_FORCE_TIMER=1` on `backboardd`
-  and `SpringBoard` activated 60Hz VSync (`vs=0 → 6,409 / 0x00000000`) and
-  eliminated `kIOReturnOverrun (0xe00002e8)` drops. Fixed Synaptics `QUP v2`
-  write sequence (`post_st=0x00 post_ctrl=0x04 st=0x00000000`, `i2cerr=0`) and
-  aligned `IOHIDEventDriver::dispatchEvent` (`tp=3`, `m=0x23`, stable `Index`,
-  `IOFixed` X/Y preserved).
-- **`{nan, nan}` touch fix & `Preferences.app` launch (`r17`)**: Removing the
-  custom `IOMFBUUID` on the built-in LCD fixed `backboardd`'s
-  `isMainDisplayUUID(nil)` check, eliminating `{nan, nan}` coordinates and
-  launching `UIKitApplication:com.apple.Preferences` on tap (`0` crashes).
-- **L1-cached `nm_quad.hpp` with `volatile` scalar `IOSurface` I/O (`r18`–`r21`)**:
-  Replaced `memcpy` / `_platform_memmove` on WC `IOSurface` buffers (which
-  caused `SIGBUS`) with `__attribute__((noinline))` `volatile uint32_t`
-  `load_row_scalar()` / `store_row_scalar()`, doubling frame swaps (`23 → 51`,
-  `0` crashes, `208` bit-exact host test cases).
-- **Native `1:1` edge-to-edge full-screen `1080×2160` (`r22`)**: Updated
-  `IOMobileFramebuffer` height `1920 → 2160` (`inset=0`), bypassing iPhone Plus
-  `1242×2208` downscaling completely (`flags=0x06000c` `9 → 0`, `5,350` log
-  lines `-42%`, `0` core crashes, `com.apple.Preferences` launched on tap).
-- **Next**: Live manual finger touch verification (Home Screen swipes &
-  `Settings` submenus), 64-bit aligned `volatile uint64_t` scalar row I/O, and
-  profiling remaining `flags=0x060008` / `0x060005` CPU draws.
+- **Live `Preferences.app` foreground with zero crashes (`r31b`–`r34`)**:
+  - Expanded stderr logger `g259_note_user_stdio` in `bsd/kern/sys_generic.c`
+    (`256 → 2048` B) and symbolized the full 52-frame `First throw call stack`
+    (`DSC slide = 0x166a0000`), pinpointing `PreferencesUI+0x7f78`
+    (`passbookSpecifier`) returning `nil` for `objects[0]`.
+  - Fixed `com.apple.Preferences.plist` mode `0644 → 0444` (`mockfs_rootv2.h:141`
+    enforces `0444`/`0555`; gated by `verify_root_v283.py` `n4k_v2_validate rc=0`),
+    eliminating the `objects[0]` crash (`r32b_prefs_ui`).
+  - Staged authentic `20F66` `PreferencesUI` / `Preferences` / `Settings`
+    resources from `096-04088-077.dmg` (`r33_prefs_ui`), then added
+    `iconCache@3x.artwork` (`3,204,930` B), `iconCache@2x.artwork` (`1,441,484` B),
+    and `PreferencesUI.framework/Localizable.loctable` (`1,211` B) in
+    `r34_prefs_ui` (`540 / 544` nodes, `cpg_crc32=3ba37146`).
+  - **Real silicon `r34_prefs_ui.log` verified**: `Preferences[22]` cleanly
+    transitioned `unspecified -> foreground` (L8345) and stayed alive with
+    **zero `NSInvalidArgumentException`, zero `SIGABRT`, and zero watchdog
+    kills** (only 2 non-fatal `TableIconMask.png` / `TableIconOutline.png`
+    warnings). `FB-BLIT` L10921: `blits=306 wh=1080x2160 bpr=4352 nz=2315264 ctr=0x00ffffff sid=3 inset=0 chroma=859904 hash=faca2c99`.
+- **Locked 60 FPS GPU & MDP5 hardware scanout (`r24`–`r30b`)**:
+  - 100% full-screen Adreno 530v3 GPU zero-copy (`bpr=4352`, `G5ZM=0`,
+    `G5ZC=32/32`) with `GFX3D` RCG raised to `0x503` (300 MHz, `15–16 ms/frame`).
+  - MDP5 `VIG0` (`0x00900000`) hardware `BGRA8888` double-buffered scanout at
+    `0x84100000` / `0x84b00000` (`R27-FLIP n=288`, `pitch=4352`).
+  - `bsd/kern/kern_sig.c` `R29-WD-GUARD` suppressed `0x8badf00d` kills and
+    `com.apple.SpringBoard.plist` (`-FBLaunchWatchdogScale 10`,
+    `-FBProcessWatchdogScale 10`, `-SBDisableWatchdog YES`) eliminated
+    `FBProcessWatchdog` violations (`0`).
+- **Permissions, daemons, touch & native `1080×2160` (`r14`–`r22`)**:
+  - Writable `/private/var/mobile` and `/private/var/tmp` (`501:501`),
+    `CA_FORCE_TIMER=1` 60Hz VSync (`vs=6,409`), Synaptics `QUP v2` zero-error
+    multi-touch (`i2cerr=0`), removed custom `IOMFBUUID` to fix `{nan, nan}`
+    coordinates, scalar WC `IOSurface` I/O, and native `1080×2160` (`inset=0`).
+- **Next**: Fix non-fatal `TableIconMask.png` / `TableIconOutline.png` assets,
+  live manual finger touch testing in `Settings` submenus, and monitor the
+  remaining `4` free MockFS nodes (`540 / 544`).
 - See [V284 milestone summary](../diagnostics/ios16-20F66-v284/README.md).
 
 ## V283 desktop, Adreno 530v3 GPU, boot logo & touch checkpoint: 2026-12-21

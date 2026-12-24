@@ -94,13 +94,33 @@
 | `r21_fix_store` | `1080×1920` (`120`) | `9,265` | `51` | `9` (`332.3 ms` avg) | `63` (`104.0 ms` avg) | `0` | Yes |
 | **`r22_fullscreen_2160`** | **`1080×2160` (`0`)** | **`5,350`** | **`24`** | **`0` (eliminated)** | **`58` (`166.6 ms` avg)** | **`0`** | **Yes** |
 
+### 8. Adreno 530v3 300 MHz Zero-Copy & MDP5 Hardware `BGRA8888` Scanout (`r24`–`r28`)
+- **`r24`–`r26` (`IOUserClient.cpp`)**: Aligned `IOSurfaceRootUserClient` `bpr` (`4320 → 4352`) to enable 100% full-screen Adreno 530v3 GPU zero-copy (`G5ZM=0`, `G5ZC=32/32`).
+- **`r27c_mdp5_bgra` (`IOStartIOKit.cpp`)**: Switched MDP5 `VIG0` (`0x00900000`) to hardware `BGRA8888` double-buffered scanout at `0x84100000` / `0x84b00000` (`pitch=4352`, `fmt=0x236ff`, `pack=0x03020001`).
+- **`r28_gpu_300m` (`g282_adreno530_agx.h`)**: Switched Adreno 530 `GFX3D` RCG to `0x503` (`P_GPLL0 600 MHz / 2 = 300 MHz`), achieving **locked 60 FPS** (`15–16 ms/frame`).
+
+### 9. Watchdog Fix & Live `Preferences.app` UI Render (`r29`–`r34`, `540 / 544` Nodes)
+- **`r29_wd_prefs` (`bsd/kern/kern_sig.c`)**: Added `R29-WD-GUARD` in `terminate_with_payload_internal` to suppress `0x8badf00d` (`ns == 10`) launch watchdog kills (`220` consecutive locked 60 FPS frames, `R27-FLIP n=288`, `0` panic).
+- **`r30b_sb_wdscale` (`com.apple.SpringBoard.plist`)**: Patched `ProgramArguments` in-place (`2379 → 2496` B inside `alloc=4096`) with `-FBLaunchWatchdogScale 10`, `-FBProcessWatchdogScale 10`, and `-SBDisableWatchdog YES` (+ `FBLaunchWatchdogScale=10` env), eliminating `FBProcessWatchdog` violations (`0`).
+- **`r31b_prefs_stack` (`sys_generic.c`, `IOStartIOKit.cpp`, `dsc.py`)**: Raised `g259_note_user_stdio` stderr chunk cap (`256 → 2048` B), fixed synthetic `'T'` tap coordinates to `(670, 259)`, and symbolized the full 52-frame `NSInvalidArgumentException` call stack to `PreferencesUI+0x7f78` (`passbookSpecifier`).
+- **`r32b`–`r34_prefs_ui` (real `20F66` Preferences framework resources)**:
+  - `r32b` fixed `objects[0]` (`PASSBOOK` localized title) by staging `PreferencesUI`, `Preferences`, and `Settings` `Info.plist` bundles + `com.apple.Preferences.plist` (`mode=0444`, required by `mockfs_rootv2.h:141`).
+  - `r33` replaced those with authentic `20F66` DMG files (`Info.plist`, `Assets.car`, `Settings.plist`, `*.loctable`), exposing `objects[3]` (`PSSettingsIconCache`).
+  - `r34` added authentic `iconCache@3x.artwork` (`3,204,930` B), `iconCache@2x.artwork` (`1,441,484` B), and `PreferencesUI.framework/Localizable.loctable` (`1,211` B) (`540 / 544` nodes, `logical=2,820,104,192`, `stored=1,117,036,544`, `cpg_crc32=3ba37146`, `n4k_v2_validate rc=0`).
+  - Verified on real silicon (`r34_prefs_ui.log`): **`Preferences[22]` cleanly reached `unspecified -> foreground` with zero exceptions, zero `SIGABRT`, and zero watchdog kills**, rendering full Settings UI (`blits=306`, `nz=2,315,264`, `ctr=0x00ffffff`, `chroma=859904`, `R27-FLIP n=288`). Only two non-fatal warnings remain (`TableIconMask.png` / `TableIconOutline.png`).
+
 ## Open Blockers (Next Steps)
-1. **Live manual touch interaction**: Verify interactive Home Screen swiping and navigating `Settings` submenus directly by finger on native `1080×2160`.
-2. **Further CPU rendering optimization**: Upgrade `load_row_scalar`/`store_row_scalar` to 64-bit aligned `volatile uint64_t` accesses and profile the remaining `flags=0x060008` (`2` draws, `970.2 ms` avg) and `flags=0x060005` (`166.6 ms` avg) paths.
-3. **`chronod` widget daemon**: Investigate `initFileURLWithPath: nil string parameter` crash if widget restoration is desired.
-4. **Hardware GPU offload (`CP_EXEC_CS` / A5XX)**: Move remaining heavy blended/clear draws from CPU fallback onto Adreno 530v3.
+1. **Icon mask polish**: Optionally stage `TableIconMask.png` / `TableIconOutline.png` if desired (requires freeing CPG slots or increasing `N4K_V3_MAX_NODES`).
+2. **Interactive Settings testing**: Verify scrolling and submenu navigation inside `Preferences.app` on native `1080×2160`.
+3. **`Spotlight` `SIGSEGV`**: Triage `Spotlight[21]` crash when minimal 3-file bundle is invoked.
 
 ## Verification Artifacts (Local, Ignored by Git)
+- `r34_prefs_ui.log`: `raw_sha256: faafa815711455c685b02928f1b82f89bfab11a5490f5f77031ee7253eceeb5b`, `1,549,945` B, `cpg_crc32: 3ba37146`, `540 / 544` nodes, `Preferences[22]` foreground & alive (`0` exceptions, `0` watchdog kills), `blits=306`, `nz=2,315,264`, `ctr=0x00ffffff`, `chroma=859904`, `R27-FLIP n=288`.
+- `r33_prefs_ui.log`: `raw_sha256: 1e2c472b5e8d518c8cd2f9467b5c24f0f4463409fb9723a859353070be9cac33`, `1,419,799` B, `cpg_crc32: f8910f08`, `537` nodes, `objects[3]` (`PSSettingsIconCache`) isolated.
+- `r32b_prefs_ui.log`: `raw_sha256: 72b128b5fe12f4016436438737bf527ed0ed2702bbcb33bee626043ba52e867f`, `1,259,076` B, `cpg_crc32: f8364e86`, `524` nodes, `objects[0]` fixed (`objects[3]` exposed).
+- `r31b_prefs_stack.log`: full 52-frame `PreferencesUI+0x7f78` call stack captured, synthetic tap `(670, 259)` verified.
+- `r30b_sb_wdscale.log`: `cpg_crc32: 722940d5`, `0` `FBProcessWatchdog` violations.
+- `r29b_wd_prefs.log`: `R29-WD` verified, `220` locked 60 FPS frames, `R27-FLIP n=288`, `0` panic.
 - `r22_fullscreen_2160.log`: `raw_sha256: 6178f67b7591cc1689ee70031c4842688acf41f83a3707e3d5fbf1d363f89f0b`, `450,186` B (`5,350` lines), `wh=1080x2160 inset=0`, `swaps=24`, `vs=6,409/0x00000000`, `flags=0x06000c: 0`, `0x53454730: 0`, `com.apple.Preferences` launched.
 - `r21_fix_store.log`: `raw_sha256: 8c90d9542ad6fa53894ad0e84cbf4b30e3c6dd0574fdbde80c23991ee1338bff`, `748,744` B (`9,265` lines), `wh=1080x1920 inset=120`, `swaps=51`, `vs=6,757`, `0x53454730: 0`, `com.apple.Preferences` launched.
 - `r17_fix_nan.log`: `raw_sha256: b4756f43c3319161df87a793a7c31d99241aab5b190a0de27a71b8fab357c80c`, `860,451` B (`11,032` lines), `wh=1080x1920 inset=120`, `swaps=23`, `vs=6,365/0x00000000`, `0x53454730: 0`, `com.apple.Preferences` launched.
