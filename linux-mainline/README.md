@@ -35,7 +35,7 @@ MSM8996 (Snapdragon 820) · Linux `7.3.8-g0345d-key1` · Debian 13 (Trixie) ARM6
 - [`experiments/L107-dpms/`](experiments/L107-dpms/) — 短按电源键 DPMS 熄屏/亮屏修复说明
 - [`experiments/L115-usb/`](experiments/L115-usb/) — USB Host/OTG/ConfigFS/VFAT 内核栈说明与配置策略
 - [`release-tools/`](release-tools/) — v1.0 分发线刷包脚本与说明（`flash.bat`、`flash.sh`、`README.md`、`SHA256SUMS.txt`）
-- 历史阶段（`L006–L020`）：保留在 [`experiments/`](experiments/) 与 [`patches/`](patches/) 供追溯。
+- 历史阶段（`L006–L020`）：保留在 [`experiments/`](experiments/) 与 [`patches/`](patches/) 供追溯。patches/ 不是当前版本的完整顺序补丁集，不要把其中所有补丁一次性应用到内核树。复现 v1.0 应以 xperiments/L123-torch/kernel.sh 和 uild.py 的选择为准。patches/ 不是当前版本的完整顺序补丁集，不要把其中所有补丁一次性应用到内核树。复现 v1.0 应以 xperiments/L123-torch/kernel.sh 和 uild.py 的选择为准。
 
 ## v1.0 分发包校验值（镜像不入库，按需自行构建或通过 Release 下载）
 
@@ -46,3 +46,5 @@ e982e45c11d1d0b554b7894ea95f544565681cbdd751694008a7d490f1f7fa19  userdata.spars
 ```
 
 > 仅限格力 G0345D（MSM8996）使用，刷写会覆盖 `boot`、`system`、`userdata`，不会修改 `recovery`、`modem`、`persist`、`dsp`、`fsg` 和 GPT。
+
+
