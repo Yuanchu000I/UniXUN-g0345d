@@ -1,0 +1,102 @@
+{
+  "milestone": "R35-R51",
+  "date": "2026-12-26",
+  "target": "GREE G0345D (MSM8996 v3.1 / Adreno 530v3 / PM8994 rev 2.0 / PMI8996 rev 1.1)",
+  "os_profile": "ios-16.5-20F66",
+  "xnu_revision": "8796.121.2",
+  "boot_mode": "volatile RAM boot only (flash: false)",
+  "files": {
+    "drivers/g41_ufs_core.h": {
+      "bytes": 25349,
+      "sha256": "09089988cd4342f9ae35033ceac118e58948b13c3e7f724e5545d2f1fdc808e2"
+    },
+    "drivers/g41_native_ufs8996.h": {
+      "bytes": 111958,
+      "sha256": "799ec5fb6a96c02d70d4c434f9e145a33982f20c3dca1479fab8da5039174901"
+    },
+    "drivers/g46_apfs_test_img.h": {
+      "bytes": 21864,
+      "sha256": "6790bc5160d007c88ef114a28649cb994dfd30b2f6b27845337ea424a57dd236"
+    },
+    "drivers/g47_pmic_core.h": {
+      "bytes": 11271,
+      "sha256": "0aff4409d401051f747aec623d186c42992eff1c7fc939d3032cf6ae39f8bfba"
+    },
+    "drivers/g47_native_pmic8996.h": {
+      "bytes": 35426,
+      "sha256": "faa1ff4f24512a7d5fc9490446daef33d75a0802c262cbb23f23e27fc564e130"
+    },
+    "drivers/g48_ext4_ro.h": {
+      "bytes": 30025,
+      "sha256": "828ae292704e4c70e3c75d0afb7bb3068dfb19de7be3da0dc7ae017e9834d140"
+    },
+    "drivers/g49_vfs_overlay_core.h": {
+      "bytes": 11051,
+      "sha256": "e02341a5ccba3b2cc82022e647f286b00f6b38a008a635407c0177ebc9b5334a"
+    },
+    "drivers/g51_cpufreq_core.h": {
+      "bytes": 18208,
+      "sha256": "35c24b899707cf3c699aeb748082a64c3570397602519fd3e4d0efc1558d8883"
+    },
+    "drivers/g51_native_cpufreq8996.h": {
+      "bytes": 27928,
+      "sha256": "d0217ab2976b2bede1e733f6e01aae6598bd7892009ffbb364e4b80be4cae784"
+    },
+    "tests/test_rect.cpp": {
+      "bytes": 19650,
+      "sha256": "3d2ea0f14870800cb1ec29e91e74944464dc9c84d918280d8c79f2f11967cdfe"
+    },
+    "tests/test_import_and_va.cpp": {
+      "bytes": 14862,
+      "sha256": "405097f9e51d3dd72348080e54b27795c33ccc645fd1900f57b4f1dc85422909"
+    },
+    "tests/test_ufs_core_r46.cpp": {
+      "bytes": 3484,
+      "sha256": "7114901f05437c8764be8fcb3de2813218959745ab5aa9c0fd81db95f8f885fa"
+    },
+    "tests/test_pmic_core_r47.cpp": {
+      "bytes": 4776,
+      "sha256": "7f6511fba93f7aa068524e799662e058d8f5cc0be56a8fe7fc4ff688efc79523"
+    },
+    "tests/test_ext4_ro_r48.cpp": {
+      "bytes": 7438,
+      "sha256": "b6ccf96ac19443294f53956ba1bba296f05d55fa5ef80c9527a3cc7c3125560f"
+    },
+    "tests/test_vfs_overlay_r49.cpp": {
+      "bytes": 10588,
+      "sha256": "edc33f1cef078cb99b10acc3e8581f7e3f3d226e5c29502c0c379f9b17fef7a4"
+    },
+    "tests/test_cpufreq_core_r51.cpp": {
+      "bytes": 7526,
+      "sha256": "1a4838530115d2c27dd5e608436612859fdc1fcb8511ea688771b8f7bd617fc9"
+    },
+    "tests/make_apfs_test_disk.py": {
+      "bytes": 23541,
+      "sha256": "e3b7b80b17ac1a7431d91d8033e418a455200942b65e895660187278c1888c04"
+    },
+    "patches/r39_ufs_ct0_gpt.patch": {
+      "bytes": 81538,
+      "sha256": "528e14d47998e2be4a1faa17b7669a0e47e9c5f7a94a76848d3985f9f4e84f70"
+    },
+    "patches/r39_ufs_ct0_gpt-umd.patch": {
+      "bytes": 37738,
+      "sha256": "64e89b8b2a7a71b8117eb5b0dd43c95a652a19385cc05298386e7cdff510e125"
+    },
+    "patches/r39_ufs_ct0_gpt-fw.patch": {
+      "bytes": 2960,
+      "sha256": "a249175a34f17a678a0838348839b97e5f186482803f5b144c2d8d72aeda6f7c"
+    },
+    "patches/r51_vs_r39-kernel.patch": {
+      "bytes": 361459,
+      "sha256": "174309a3c3c1f96c973cb1a092c347f690f6961b7219eb8111f29a0e82516885"
+    },
+    "patches/r51_vs_r39-umd.patch": {
+      "bytes": 42072,
+      "sha256": "5863bf5f6e08ef9ed4ff8f7230dc45194af8db0ef3aed9e83c484aa2db7944a5"
+    },
+    "patches/r51_vs_r39-fw.patch": {
+      "bytes": 3832,
+      "sha256": "c5d2b5eee8f7f95d7670c04523600c90f295c69afc48c3f02945950ab1b33252"
+    }
+  }
+}

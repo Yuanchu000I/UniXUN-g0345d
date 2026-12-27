@@ -7,7 +7,29 @@ build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-23 (V284: Live `Preferences.app` UI, Locked 60 FPS Adreno 530v3 Zero-Copy & MDP5 `BGRA8888` Scanout)
+## Current checkpoint — 2026-12-26 (R35–R51: Native RO UFS 2.0 `276.8 MB/s`, SPMI PMIC Backlight/Buttons/Battery, Live Dual-APFS Userland `powerd`/`Calculator`/`Settings` & Kryo `CpuFreq`)
+
+Real-hardware volatile RAM boots on G0345D (`flash: false`, strictly read-only XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT/partition edits) now run XNU `8796.121.2` with **16 authentic `20F66` donor kexts prelinked** (adding `apfs.kext`, `AppleEffaceableStorage`, and `AppleFSCompressionTypeZlib`), native MSM8996 storage/PMIC/clock drivers, and live dual-volume APFS userland:
+
+- **Kryo `CpuFreq` + Dynamic Governor (`R51`, Official Order 7 `power.md`)**:
+  - Read-only probe verified QFPROM `speed_bin=0`, `PM8994 S11 = 905 mV` (`OBSRVR` only — **zero PMIC voltage writes**), Kryo0/1 BHS bypass (`1/1`), locked HW-FSM PLLs, and `21/21` valid TSENS v2 die sensors (`38–41 °C`).
+  - Glitch-free IRQ-masked HW-FSM switching (300 MHz AUX park + `CBF_PLL_TEST_LO BIT(16)` + fail-closed `MODE[31]` lock rollback) boosts at `t=0s` before `/sbin/launchd`: `APC0` **`883 → 1228.8 MHz (+39.1%)`**, `CBF` **`960 → 1190.4 MHz (+24.0%)`**, `APC1` **`1017 → 1248.0 MHz (+22.6%)`**, with dynamic touch/swap governor (`652.8 ↔ 1228.8 MHz`, `16/16` live transitions, `0` failures, `38.6 °C` max).
+  - Measured silicon speedup (`R50 → R51`): `powerd[6]` **`118.1s → 85.4s (-27.7%)`**, SpringBoard first frame **`236.2s → 190.9s (-45.3s / -19.2%)`**, `Calculator[23]` cold launch **`+22.3s → +12.7s (-43.0%)`**, UFS `seq512k QD8` **`261.6 → 276.8 MB/s`**.
+- **Live Dual-APFS Userland (`R48`–`R50`)**:
+  - Non-destructive `userdata` staging (`/data/unixnu/{sysos,os}.apfs`, `2.54 + 5.24 GiB`) exposed via a strictly RO 64-bit ext4-extent parser + synthetic GPT wrapper over zero-copy UFS DMA, with live `AppleFSCompressionTypeZlib` DECMPFS decompression.
+  - Early-boot `kernel_mount("apfs")` mounts `/mnt/sysos` and `/mnt/os` before `/sbin/launchd` (`sysos_rc=0 os_rc=0`), feeding a zero-unintended-daemon RO `mockfs` APFS overlay (zero `root-v283.cpg` changes, `crc=274fe968`).
+  - Authentic 20F66 **`powerd[6]`** runs with zero crashes and lights up the **native green charging battery + lightning bolt ⚡** in the iOS status bar; native **`Calculator[23]`** launches live from `/mnt/os` APFS; **HID Home Button** (Consumer `0x40`) switches cleanly between apps; **`Settings → Display & Brightness` → `< Settings` Back → `General`** navigates smoothly (`TableIcon` errors `2 → 0`, `swaps=569`, `0` panics).
+- **Native SPMI PMIC Arbiter v2 (`R47`, Official Orders 3/4/7)**:
+  - Hard allowlist permits writes **only** to `PMI8994 WLED SINK (3:0xD9)`; all other PMIC peripherals remain strictly read-only `OBSRVR`.
+  - Verified live hardware **WLED backlight** (`CoreBrightness` `brightness=512 → wled=2048 hw=1`, `ok=1 errs=0`), **4 physical buttons HID** (`PON` + `GPIO2`/`GPIO4` → `backboardd` `cli=1`), and **real battery/charger `IOPMPowerSource`** (live SOC %, mV, mA, USB state).
+- **Native Strictly RO UFS 2.0 (`R39` / `R41` / `R45` / `R46`) & Adreno 530v3 Hardware Bilinear Scaling (`R40` / `R45`)**:
+  - Fixed UFSHCI v1.1 `CT=0` and Kryo `CNTVCT_EL0` Erratum 1009; `DME_GET` confirmed HS-Gear 2 Rate B (`1×Tx/1×Rx`); 8-thread QD8 zero-copy DMA hits **`276.8 MB/s`** (`0` errors, `0` bounces, 3-layer hard RO enforcement); live RAM APFS `VFS_MOUNT` verified (`stage=7 rc=0 match=1`).
+  - Offloaded scaled textured draws to Adreno 530v3 (`0x12a` bilinear, full-screen wallpaper gradient `1,289.83 ms → 0.00 ms`, `3.5×` faster slow-draw frames 1–10); upgraded UEFI `TailTransport.h` to multi-hole `XNZTAIL1` (`1..16` holes, 11 UEFI host tests pass).
+- **Next planned milestone (`R52`)**: MSM8996 v3.1 4-core SMP bring-up (`cpu0..cpu3`, uniform `PSET_SMP` via PSCI `CPU_ON` + GICv3 SGI 0 IPIs).
+
+See the [R35–R51 milestone summary, drivers, ASan/UBSan tests & patches](diagnostics/ios16-20F66-r51/README.md).
+
+## Previous checkpoint — 2026-12-23 (V284: Live `Preferences.app` UI, Locked 60 FPS Adreno 530v3 Zero-Copy & MDP5 `BGRA8888` Scanout)
 
 Real-hardware volatile RAM boots on G0345D (`flash: false`, zero persistent writes) now render **full-screen `1080×2160` iOS 16.5 (`20F66`) `SpringBoard` and `Preferences.app` ("Settings")** with **locked 60 FPS**, **100% Adreno 530v3 GPU zero-copy**, **MDP5 hardware `BGRA8888` double-buffered scanout**, and **zero crashes**:
 

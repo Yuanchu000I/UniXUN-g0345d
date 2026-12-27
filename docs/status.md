@@ -1,7 +1,18 @@
 # G0345D port status
 
-Updated 2026-12-23. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+Updated 2026-12-26. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0.
+
+## R35–R51 Native UFS 2.0, SPMI PMIC, Live Dual-APFS Userland & Kryo `CpuFreq` checkpoint: 2026-12-26
+
+Volatile RAM boots on G0345D (`flash: false`, strictly RO XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT edits) now run XNU `8796.121.2` with **16 authentic `20F66` donor kexts prelinked** (adding `apfs.kext`, `AppleEffaceableStorage`, and `AppleFSCompressionTypeZlib`):
+
+- **Kryo `CpuFreq` + Dynamic Governor (`R51`)**: Read-only QFPROM `bin=0`, `PM8994 S11 = 905 mV` (`OBSRVR` only), Kryo0/1 BHS bypass (`1/1`), `21/21` valid TSENS v2 die sensors (`38–41 °C`). Early-boot glitch-free HW-FSM scaling boosts `APC0` `883 → 1228.8 MHz (+39.1%)`, `CBF` `960 → 1190.4 MHz (+24.0%)`, `APC1` `1017 → 1248.0 MHz (+22.6%)` before `/sbin/launchd`, cutting SpringBoard first frame **`236.2s → 190.9s (-45.3s / -19.2%)`**, `powerd[6]` **`118.1s → 85.4s (-27.7%)`**, and `Calculator[23]` **`+22.3s → +12.7s (-43.0%)`** (`16/16` live transitions, `0` fail, `38.6 °C` max).
+- **Live Dual-APFS Userland (`R48`–`R50`)**: Non-destructive `/data/unixnu/{sysos,os}.apfs` on `userdata` via strictly RO 64-bit ext4-extent parser + synthetic GPT wrapper over zero-copy UFS DMA; early-boot `kernel_mount("apfs")` mounts `/mnt/sysos` and `/mnt/os` before `/sbin/launchd` (`sysos_rc=0 os_rc=0`) with DECMPFS Zlib transparency; zero-unintended-daemon RO `mockfs` APFS overlay runs authentic **`powerd[6]`** (lighting up native green charging battery ⚡), launches **`Calculator[23]`** live from APFS, supports **HID Home Button** cross-app switching, and navigates **`Settings → Display & Brightness → < Back → General`** (`TableIcon=0`, `swaps=569`, `0` panics, zero `root-v283.cpg` changes).
+- **Native SPMI PMIC Arbiter v2 (`R47`)**: Strict `PMI8994 WLED SINK (3:0xD9)` write-only allowlist (`EE=0`); verified hardware WLED backlight (`CoreBrightness` `512 → 2048 hw=1`, `ok=1`), 4 physical buttons HID (`backboardd` `cli=1`), and real battery/charger `IOPMPowerSource`.
+- **Native Strictly RO UFS 2.0 (`R39`–`R46`) & Adreno 530v3 Hardware Bilinear Scaling (`R40`–`R45`)**: UFSHCI v1.1 `CT=0` + Kryo `CNTVCT_EL0` Erratum 1009 immunity; `DME_GET` HS-Gear 2 Rate B; 8-thread QD8 zero-copy DMA **`276.8 MB/s`** (`0` errors, `0` bounces); multi-hole `XNZTAIL1` UEFI transport (11 host tests pass); Adreno 530v3 hardware bilinear scaling cuts full-screen gradient from `1,289.83 ms → 0.00 ms` (`3.5×` faster frames 1–10).
+- **Next (`R52`)**: MSM8996 v3.1 4-core SMP bring-up (`cpu0..cpu3`, PSCI `CPU_ON` + GICv3 SGI 0 IPIs).
+- See [R35–R51 milestone summary, drivers, tests & patches](../diagnostics/ios16-20F66-r51/README.md).
 
 ## V284 live `Preferences.app` ("Settings"), locked 60 FPS Adreno 530v3 GPU & MDP5 BGRA8888 checkpoint: 2026-12-23
 

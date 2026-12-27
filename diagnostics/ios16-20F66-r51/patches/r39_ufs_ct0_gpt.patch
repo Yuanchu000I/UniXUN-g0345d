@@ -1,0 +1,1793 @@
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -35,16 +35,8 @@
+ #include <IOKit/IOCatalogue.h>
+ #include <IOKit/IOUserClient.h>
+ #include <IOKit/IOWorkLoop.h>
+-// Test image only. While sending the snapshot, reserve USB log capacity
+-// for the frame and kernel diagnostics. Console mirroring resumes at pass 3.
+-#define g259_usb_log_write g283_console_mirror
++// Keep the console live during panel capture. Rows include a checksum.
+ #include "g259_dwc3_serial.h"
+-#undef g259_usb_log_write
+-static volatile uint32_t g283_priority;
+-extern "C" void g259_usb_log_write(const char *buf, size_t len) {
+-    if (!__atomic_load_n(&g283_priority, __ATOMIC_ACQUIRE))
+-        g283_console_mirror(buf, len);
+-}
+ #include "g281_adreno530_kmd.h"
+ #include "g282_adreno530_agx.h"
+ #include <IOKit/IOMemoryDescriptor.h>
+@@ -111,7 +103,7 @@
+ static volatile uint32_t g283_swap_surface;
+ static volatile uint32_t g283_chroma;
+ static volatile uint32_t g283_panel_inset;
+-static uint8_t g224_rowbuf[16384];
++static uint8_t g224_rowbuf[16384] __attribute__((aligned(64))); /* R27-MDP5-BGRA */
+ 
+ static void
+ g283_surface_stride(uint32_t w, uint32_t h, uint32_t fmt, uint64_t capacity,
+@@ -167,6 +159,94 @@
+     __atomic_store_n(&g224_fb_va, (volatile uint8_t *)(uintptr_t)va, __ATOMIC_RELEASE);
+ }
+ 
++/* R27-MDP5-BGRA: Hardware VIG0 BGRA8888 (pitch=4352) double-buffered scanout
++ * inside the bootloader-reserved 36 MiB splash carveout [0x83401000, 0x85800000).
++ * Verified on G0345D mainline Linux (L069-flip/g0345d.c):
++ *   MDP5 MMIO 0x00901000, VIG0: 0x5014=ADDR, 0x5024=YSTRIDE0, 0x5030=FORMAT,
++ *   0x5034=UNPACK_PATTERN, 0x50a4=LIVE_ADDR, CTL0_FLUSH=0x2018 BIT(0).
++ */
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++static volatile uint8_t *g27_mdp_va = nullptr;
++static IOMemoryDescriptor *g27_bgra_desc[2] = {nullptr, nullptr};
++static IOMemoryMap *g27_bgra_map[2] = {nullptr, nullptr};
++static volatile uint8_t *g27_bgra_va[2] = {nullptr, nullptr};
++static const uint32_t g27_bgra_pa[2] = {0x84100000U, 0x84b00000U};
++static volatile uint32_t g27_mdp_state = 0U; /* 0=uninit, 1=ready, 2=fallback */
++static uint32_t g27_back_idx = 0U;
++static uint32_t g27_flips = 0U;
++
++static inline uint32_t g27_mdp_r32(uint32_t off) {
++    return *(volatile uint32_t *)(uintptr_t)(g27_mdp_va + off);
++}
++static inline void g27_mdp_w32(uint32_t off, uint32_t val) {
++    *(volatile uint32_t *)(uintptr_t)(g27_mdp_va + off) = val;
++}
++
++__attribute__((noinline))
++static void g27_copy_row_u64(volatile uint8_t *dst, const uint8_t *src, uint32_t bytes) {
++    volatile uint64_t *d = (volatile uint64_t *)(uintptr_t)dst;
++    const uint64_t *s = (const uint64_t *)(uintptr_t)src;
++    uint32_t n = bytes >> 3;
++    uint32_t i = 0;
++    for (; i + 4U <= n; i += 4U) {
++        uint64_t v0 = s[i];
++        uint64_t v1 = s[i + 1U];
++        uint64_t v2 = s[i + 2U];
++        uint64_t v3 = s[i + 3U];
++        d[i] = v0;
++        d[i + 1U] = v1;
++        d[i + 2U] = v2;
++        d[i + 3U] = v3;
++    }
++    for (; i < n; ++i) d[i] = s[i];
++}
++
++static void g27_ensure_mdp5_bgra(void) {
++    if (__atomic_load_n(&g27_mdp_state, __ATOMIC_ACQUIRE) != 0U) return;
++    volatile uint8_t *mdp = (volatile uint8_t *)ml_io_map(0x00900000UL, 0x10000UL);
++    if (!mdp) {
++        g259_log_str("[R27-MDP5] ml_io_map failed -> RGB24 fallback\r\n");
++        __atomic_store_n(&g27_mdp_state, 2U, __ATOMIC_RELEASE);
++        return;
++    }
++    g27_mdp_va = mdp;
++    uint32_t cfg   = g27_mdp_r32(0x5014U);
++    uint32_t live  = g27_mdp_r32(0x50a4U);
++    uint32_t pitch = g27_mdp_r32(0x5024U);
++    uint32_t fmt   = g27_mdp_r32(0x5030U);
++    uint32_t pack  = g27_mdp_r32(0x5034U);
++    g259_log_str("[R27-MDP5] probe cfg=0x"); g259_log_hex32(cfg);
++    g259_log_str(" live=0x"); g259_log_hex32(live);
++    g259_log_str(" pitch="); g259_log_u32(pitch);
++    g259_log_str(" fmt=0x"); g259_log_hex32(fmt);
++    g259_log_str(" pack=0x"); g259_log_hex32(pack);
++    g259_log_str("\r\n");
++    if (cfg != 0x83401000U || fmt != 0x2243fU || pitch != 3240U) {
++        g259_log_str("[R27-MDP5] unexpected VIG0 state -> RGB24 fallback\r\n");
++        __atomic_store_n(&g27_mdp_state, 2U, __ATOMIC_RELEASE);
++        return;
++    }
++    const IOByteCount bgra_bytes = 2160UL * 4352UL;
++    for (uint32_t i = 0; i < 2U; ++i) {
++        IOMemoryDescriptor *d = IOMemoryDescriptor::withPhysicalAddress(
++            (IOPhysicalAddress)g27_bgra_pa[i], bgra_bytes, kIODirectionOut);
++        IOMemoryMap *m = d ? d->map() : nullptr;
++        IOVirtualAddress va = m ? m->getVirtualAddress() : 0;
++        if (!d || !m || !va) {
++            if (m) m->release();
++            if (d) d->release();
++            g259_log_str("[R27-MDP5] map BGRA buf failed -> RGB24 fallback\r\n");
++            __atomic_store_n(&g27_mdp_state, 2U, __ATOMIC_RELEASE);
++            return;
++        }
++        g27_bgra_desc[i] = d;
++        g27_bgra_map[i] = m;
++        g27_bgra_va[i] = (volatile uint8_t *)(uintptr_t)va;
++    }
++    g259_log_str("[R27-MDP5] BGRA8888 double-buffer READY pa0=0x84100000 pa1=0x84b00000\r\n");
++    __atomic_store_n(&g27_mdp_state, 1U, __ATOMIC_RELEASE);
++}
++
+ extern "C" {
+ struct g248_touch_state {
+     volatile uint64_t hw_ver_st;
+@@ -182,19 +262,22 @@
+ static uint16_t g283_sample[1080][540];
+ static volatile uint32_t g283_request;
+ static volatile uint32_t g283_ready;
+-static uint32_t g283_settle;
++static volatile uint32_t g284_frame_hash, g284_changes;
+ static uint32_t g283_next;
+ static uint32_t g283_pass;
+ 
+-static void g283_snapshot(volatile uint8_t *fb)
++static void g283_snapshot(volatile uint8_t *fb, uint32_t stride, uint32_t px_bytes)
+ {
+     if (!__atomic_load_n(&g283_request, __ATOMIC_ACQUIRE) ||
+-        __atomic_load_n(&g283_ready, __ATOMIC_RELAXED) || g283_settle++ < 3U) return;
+-    __atomic_store_n(&g283_priority, 1U, __ATOMIC_RELEASE);
++        __atomic_load_n(&g283_ready, __ATOMIC_ACQUIRE)) return;
++    __atomic_store_n(&g283_request, 0U, __ATOMIC_RELEASE);
++    g283_pass = g283_next = 0;
++    g259_log_str("[FBP-START]\r\n");
++    const uint32_t step = px_bytes * 2U;
+     for (uint32_t y = 0; y < 1080; ++y) {
+-        volatile const uint8_t *row = fb + 2 * y * 3240;
++        volatile const uint8_t *row = fb + (size_t)(2U * y) * stride;
+         for (uint32_t x = 0; x < 540; ++x) {
+-            volatile const uint8_t *p = row + x * 6;
++            volatile const uint8_t *p = row + (size_t)x * step;
+             g283_sample[y][x] = ((p[2] & 248U) << 8) | ((p[1] & 252U) << 3) | (p[0] >> 3);
+         }
+     }
+@@ -203,7 +286,7 @@
+ 
+ static void g283_send_rows(void)
+ {
+-    if (!__atomic_load_n(&g283_ready, __ATOMIC_ACQUIRE) || g283_pass >= 3U) return;
++    if (!__atomic_load_n(&g283_ready, __ATOMIC_ACQUIRE) || g283_pass >= 2U) return;
+     uint32_t budget = 0;
+     for (uint32_t n = 0; n < 96 && budget < 20000; ++n) {
+         uint32_t backlog = __atomic_load_n(&g259_log_head,__ATOMIC_RELAXED) -
+@@ -230,7 +313,7 @@
+         if (g283_next == 1080) {
+             ++g283_pass; g283_next = 0;
+             g259_log_str("[FBP-END] pass="); g259_log_u32(g283_pass); g259_log_str("\r\n");
+-            if (g283_pass == 3U) __atomic_store_n(&g283_priority, 0U, __ATOMIC_RELEASE);
++            if (g283_pass == 2U) __atomic_store_n(&g283_ready, 0U, __ATOMIC_RELEASE);
+             return;
+         }
+     }
+@@ -244,6 +327,7 @@
+ 
+     __atomic_store_n(&g224_blit.stage, 1ULL, __ATOMIC_RELEASE);
+     g224_ensure_fb_map();
++    g27_ensure_mdp5_bgra();
+     volatile uint8_t *fb = __atomic_load_n(&g224_fb_va, __ATOMIC_ACQUIRE);
+     if (!fb) {
+         __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
+@@ -330,7 +414,114 @@
+ 
+     uint32_t row_read = w * bpp;
+     uint32_t rows = 0;
+-    uint32_t chroma = 0;
++    uint32_t chroma = 0, signature = 2166136261U;
++
++    /* R27-MDP5-BGRA fast path: direct 64-bit copy into double-buffered BGRA8888 + VIG0 flip */
++    if (w == 1080U && eff_h == 2160U && copy_h == 2160U && bpr == 4352U && bpp == 4U &&
++        __atomic_load_n(&g27_mdp_state, __ATOMIC_ACQUIRE) == 1U) {
++        const uint32_t bi = g27_back_idx & 1U;
++        volatile uint8_t *dst_fb = g27_bgra_va[bi];
++        const uint32_t dst_pa = g27_bgra_pa[bi];
++        if (g27_flips > 0U && g27_mdp_r32(0x50a4U) == dst_pa) {
++            /* Brief bounded wait if previous flip has not yet latched onto the other buffer */
++            for (uint32_t sp = 0; sp < 4000U && g27_mdp_r32(0x50a4U) == dst_pa; ++sp) {
++                __asm__ volatile("yield" ::: "memory");
++            }
++        }
++        if (md->prepare() == kIOReturnSuccess) {
++            for (uint32_t y = 0; y < 2160U; ++y) {
++                IOByteCount got = md->readBytes((IOByteCount)y * 4352UL, g224_rowbuf, 4352UL);
++                if (got != 4352UL) break;
++                g27_copy_row_u64(dst_fb + (size_t)y * 4352UL, g224_rowbuf, 4352U);
++                if ((y & 15U) == 7U) {
++                    for (uint32_t sx = 7U; sx < 1080U; sx += 16U) {
++                        const uint8_t *c = g224_rowbuf + sx * 4U;
++                        uint8_t b = c[0], g = c[1], r = c[2];
++                        uint32_t px = b | ((uint32_t)g << 8) | ((uint32_t)r << 16);
++                        signature = (signature ^ px) * 16777619U;
++                        if (px != 0U) nz_px += 256U;
++                        if (r != g || g != b) chroma += 256U;
++                    }
++                }
++                if (y == cy) {
++                    const uint8_t *c = g224_rowbuf + cx * 4U;
++                    center_px = ((uint32_t)c[2] << 16) | ((uint32_t)c[1] << 8) | c[0];
++                }
++                ++rows;
++            }
++            md->complete();
++        }
++        if (rows != 2160U) {
++            __atomic_store_n(&g224_blit.stage, 0xE9ULL, __ATOMIC_RELEASE);
++            surf->release();
++            __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++            return;
++        }
++        if (surface_id == __atomic_load_n(&g283_swap_surface, __ATOMIC_ACQUIRE) &&
++            __atomic_exchange_n(&g284_frame_hash, signature, __ATOMIC_RELAXED) != signature)
++            __atomic_add_fetch(&g284_changes, 1U, __ATOMIC_RELAXED);
++        __atomic_store_n(&g283_chroma, chroma, __ATOMIC_RELEASE);
++        __atomic_store_n(&g283_panel_inset, 0U, __ATOMIC_RELEASE);
++
++        /* V248: overlay live Synaptics touch crosshair in BGRA8888 if finger active */
++        {
++            uint64_t txy = __atomic_load_n(&g248_touch.touch_xy, __ATOMIC_ACQUIRE);
++            uint32_t tx = (uint32_t)((txy >> 20) & 0xfffffU);
++            uint32_t ty = (uint32_t)(txy & 0xfffffU);
++            if ((txy & (1ULL << 40)) != 0 && tx < 1080U && ty < 2160U) {
++                uint32_t y0 = (ty > 16U) ? (ty - 16U) : 0U;
++                uint32_t y1 = (ty + 16U < 2160U) ? (ty + 16U) : 2159U;
++                uint32_t x0 = (tx > 16U) ? (tx - 16U) : 0U;
++                uint32_t x1 = (tx + 16U < 1080U) ? (tx + 16U) : 1079U;
++                uint32_t hst = (uint32_t)(__atomic_load_n(&g248_touch.hw_ver_st, __ATOMIC_RELAXED) >> 48);
++                uint8_t cg = (hst == 0x01U || hst == 0x02U || hst == 0x03U) ? 0xFFU : 0x20U;
++                uint8_t cr = (hst == 0x03U) ? 0x20U : 0xFFU;
++                uint32_t col = 0xFF000020U | ((uint32_t)cg << 8) | ((uint32_t)cr << 16);
++                for (uint32_t py = y0; py <= y1; py++) {
++                    volatile uint32_t *row = (volatile uint32_t *)(uintptr_t)(dst_fb + (size_t)py * 4352UL);
++                    for (uint32_t px = x0; px <= x1; px++) row[px] = col;
++                }
++            }
++        }
++
++        /* Clean + invalidate D-cache across written BGRA8888 buffer before MDP5 scanout */
++        uintptr_t c_start = ((uintptr_t)dst_fb) & ~63UL;
++        uintptr_t c_end = (uintptr_t)dst_fb + 2160UL * 4352UL;
++        for (; c_start < c_end; c_start += 64UL) {
++            __asm__ volatile("dc civac, %0" :: "r"(c_start) : "memory");
++        }
++        __asm__ volatile("dsb sy" ::: "memory");
++
++        /* Program MDP5 VIG0 for BGRA8888 (pitch=4352) and arm CTL0_FLUSH */
++        g27_mdp_w32(0x5024U, 4352U);
++        g27_mdp_w32(0x5030U, 0x236ffU);
++        g27_mdp_w32(0x5034U, 0x03020001U);
++        g27_mdp_w32(0x5014U, dst_pa);
++        __asm__ volatile("dsb sy" ::: "memory");
++        g27_mdp_w32(0x2018U, 1U);
++        __asm__ volatile("dsb sy" ::: "memory");
++        g27_back_idx ^= 1U;
++        uint32_t fl = ++g27_flips;
++        if (fl <= 4U || (fl & 31U) == 0U) {
++            g259_log_str("[R27-FLIP] n="); g259_log_u32(fl);
++            g259_log_str(" pa=0x"); g259_log_hex32(dst_pa);
++            g259_log_str(" live=0x"); g259_log_hex32(g27_mdp_r32(0x50a4U));
++            g259_log_str(" fmt=0x"); g259_log_hex32(g27_mdp_r32(0x5030U));
++            g259_log_str(" pitch="); g259_log_u32(g27_mdp_r32(0x5024U));
++            g259_log_str("\r\n");
++        }
++
++        if (chroma != 0U && surface_id == __atomic_load_n(&g283_swap_surface, __ATOMIC_ACQUIRE))
++            g283_snapshot(dst_fb, 4352U, 4U);
++        __atomic_store_n(&g224_blit.surf_nz_px, ((uint64_t)nz_px << 32) | (uint64_t)center_px, __ATOMIC_RELEASE);
++        __atomic_store_n(&g224_blit.stage, 5ULL, __ATOMIC_RELEASE);
++        __atomic_add_fetch(&g224_blit.blits, 1ULL, __ATOMIC_RELEASE);
++
++        surf->release();
++        __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
++        return;
++    }
++
+     if (md->prepare() == kIOReturnSuccess) {
+         for (size_t p = 0; p < (size_t)y_offset * 3240UL; ++p) {
+             fb[p] = 0;
+@@ -340,6 +531,13 @@
+             uint32_t sy = (y * eff_h) / copy_h;
+             IOByteCount got = md->readBytes((IOByteCount)sy * bpr, g224_rowbuf, row_read);
+             if (got != row_read) break;
++            if ((y & 15U) == 7U) {
++                for (uint32_t sx = 7U; sx < w; sx += 16U) {
++                    const uint8_t *c = g224_rowbuf + sx * bpp;
++                    uint32_t px = bpp >= 3U ? c[0] | (c[1] << 8) | (c[2] << 16) : c[0];
++                    signature = (signature ^ px) * 16777619U;
++                }
++            }
+             volatile uint8_t *dst = fb + (size_t)(y + y_offset) * 3240UL;
+             for (uint32_t x = 0; x < copy_w; ++x) {
+                 uint32_t sx = (w > 1080U) ? ((x * w) / 1080U) : x;
+@@ -374,6 +572,9 @@
+         __atomic_store_n(&g224_blit_busy, 0U, __ATOMIC_RELEASE);
+         return;
+     }
++    if (surface_id == __atomic_load_n(&g283_swap_surface, __ATOMIC_ACQUIRE) &&
++        __atomic_exchange_n(&g284_frame_hash, signature, __ATOMIC_RELAXED) != signature)
++        __atomic_add_fetch(&g284_changes, 1U, __ATOMIC_RELAXED);
+     __atomic_store_n(&g283_chroma, chroma, __ATOMIC_RELEASE);
+     __atomic_store_n(&g283_panel_inset, y_offset, __ATOMIC_RELEASE);
+ 
+@@ -407,9 +608,9 @@
+     }
+     __asm__ volatile("dsb sy" ::: "memory");
+ 
+-    if (w == 1080U && h == 1920U && bpp == 4U && chroma != 0U &&
++    if (w == 1080U && (h == 1920U || h == 2160U) && bpp == 4U && chroma != 0U &&
+         surface_id == __atomic_load_n(&g283_swap_surface, __ATOMIC_ACQUIRE))
+-        g283_snapshot(fb);
++        g283_snapshot(fb, 3240U, 3U);
+     __atomic_store_n(&g224_blit.surf_nz_px, ((uint64_t)nz_px << 32) | (uint64_t)center_px, __ATOMIC_RELEASE);
+     __atomic_store_n(&g224_blit.stage, 5ULL, __ATOMIC_RELEASE);
+     __atomic_add_fetch(&g224_blit.blits, 1ULL, __ATOMIC_RELEASE);
+@@ -626,11 +827,16 @@
+ static void
+ g225_scan_timer_cb(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
+ {
+-    g225_scan_surfaces();
++    // A confirmed SwapEnd already identified the front buffer. Re-reading
++    // and converting it every 250 ms steals cycles and can race the next swap.
++    const uint32_t active = __atomic_load_n(&g283_swap_surface, __ATOMIC_ACQUIRE);
++    if (!active) g225_scan_surfaces();
++    else if (__atomic_load_n(&g283_request, __ATOMIC_ACQUIRE) &&
++             !__atomic_load_n(&g283_ready, __ATOMIC_ACQUIRE)) g224_blit_surface_id(active);
+     g283_send_rows();
+     if (g225_tc) {
+         uint64_t dl = 0;
+-        clock_interval_to_deadline(250U, kMillisecondScale, &dl);
++        clock_interval_to_deadline(__atomic_load_n(&g283_ready, __ATOMIC_ACQUIRE) ? 50U : 250U, kMillisecondScale, &dl);
+         thread_call_enter_delayed(g225_tc, dl);
+     }
+ }
+@@ -757,51 +963,60 @@
+ 
+ static int g248_i2c_write_reg(uint8_t addr7, uint8_t reg, uint8_t val, uint32_t *st_out) {
+     if (!g248_qup_va) return -1;
+-    g248_w32(g248_qup_va, 0x00C, 1U); /* QUP_SW_RESET */
+-    delay(5);
+-    if (!g248_qup_set_state(0U)) { *st_out = 0xE201; return -2; }
++    if (!g248_qup_set_state(0U)) {
++        g248_w32(g248_qup_va, 0x00C, 1U); /* QUP_SW_RESET fallback */
++        delay(50);
++        if (!g248_qup_set_state(0U)) { *st_out = 0xE201; return -2; }
++    }
+ 
+-    g248_w32(g248_qup_va, 0x000, (2U << 8) | 7U);          /* QUP_CONFIG: I2C mini-core, 8-bit v2 */
+-    g248_w32(g248_qup_va, 0x008, (1U << 14) | (1U << 15)); /* QUP_IO_MODE: FIFO, PACK+UNPACK */
+-    g248_w32(g248_qup_va, 0x408, 1U);                      /* QUP_I2C_MASTER_GEN: V2_TAGS_EN */
+-    g248_w32(g248_qup_va, 0x018, 0x000ff0U);               /* QUP_OPERATIONAL reset */
+-    g248_w32(g248_qup_va, 0x01C, 0x7cU);                   /* QUP_ERROR_FLAGS clear */
+-    g248_w32(g248_qup_va, 0x020, 0x7cU);                   /* QUP_ERROR_FLAGS_EN */
+-    g248_w32(g248_qup_va, 0x404, 0xfffffcU);               /* QUP_I2C_STATUS clear */
++    g248_w32(g248_qup_va, 0x100, 0U); /* QUP_MX_OUTPUT_CNT */
++    g248_w32(g248_qup_va, 0x200, 0U); /* QUP_MX_INPUT_CNT */
++    g248_w32(g248_qup_va, 0x208, 0U); /* QUP_MX_READ_CNT */
++    g248_w32(g248_qup_va, 0x150, 6U); /* QUP_MX_WRITE_CNT */
++
++    /* QUP_CONFIG: I2C mini-core, 8-bit, NO_INPUT for write-only phase */
++    g248_w32(g248_qup_va, 0x000, (2U << 8) | (1U << 7) | 7U);
++    g248_w32(g248_qup_va, 0x008, (1U << 14) | (1U << 15)); /* FIFO, PACK+UNPACK */
++    g248_w32(g248_qup_va, 0x028, 0U);                      /* OPERATIONAL_MASK */
++    g248_w32(g248_qup_va, 0x408, 1U);                      /* V2_TAGS_EN */
++    g248_w32(g248_qup_va, 0x01C, 0x3cU);                   /* ERROR_FLAGS clear */
++    g248_w32(g248_qup_va, 0x020, 0x3cU);                   /* ERROR_FLAGS_EN */
++    g248_w32(g248_qup_va, 0x404, 0x380003cU);              /* I2C_STATUS clear */
+ 
+     /* v2 tagged command stream (6 bytes): [0x81 START, addr_w, 0x83 DATAWR_STOP, 0x02, reg, val] */
+     uint8_t tx[8] = {
+         0x81, (uint8_t)(addr7 << 1), 0x83, 0x02, reg, val, 0, 0
+     };
+-    g248_w32(g248_qup_va, 0x150, 6U); /* QUP_MX_WRITE_CNT */
+-    g248_w32(g248_qup_va, 0x208, 0U); /* QUP_MX_READ_CNT */
+ 
+     if (!g248_qup_set_state(1U)) { *st_out = 0xE202; return -3; } /* RUN */
+     g248_w32(g248_qup_va, 0x400, 0x0000035DU); /* QUP_I2C_CLK_CTL: 100kHz */
++    if (!g248_qup_set_state(3U)) { *st_out = 0xE203; g248_qup_set_state(0U); return -3; } /* PAUSE */
+ 
+     for (uint32_t i = 0; i < 6U; i += 4U) {
+         uint32_t w = (uint32_t)tx[i] | ((uint32_t)tx[i+1] << 8) | ((uint32_t)tx[i+2] << 16) | ((uint32_t)tx[i+3] << 24);
+         g248_w32(g248_qup_va, 0x110, w);
+     }
++    if (!g248_qup_set_state(1U)) { *st_out = 0xE204; g248_qup_set_state(0U); return -3; } /* RUN */
+ 
+     uint32_t i2c_st = 0;
+     bool done = false;
+-    for (int t = 0; t < 2000; t++) {
++    for (int t = 0; t < 5000; t++) {
+         uint32_t op = g248_r32(g248_qup_va, 0x018);
+         i2c_st = g248_r32(g248_qup_va, 0x404);
+-        if (i2c_st & 0x38000fcU) {
+-            *st_out = (i2c_st & 0xffffU);
+-            g248_qup_set_state(0U);
+-            return -4;
+-        }
+-        if ((op & (1U << 10)) || ((op & (1U << 8)) && !(op & (1U << 4)))) {
++        if (i2c_st & 0x380003cU) break;
++        if ((op & (1U << 10)) && !(i2c_st & (1U << 8))) {
+             done = true;
+             break;
+         }
+         delay(10);
+     }
+-    *st_out = (i2c_st & 0xffffU);
++    uint32_t errs = g248_r32(g248_qup_va, 0x01C);
++    g248_w32(g248_qup_va, 0x404, i2c_st & 0x380003cU);
++    g248_w32(g248_qup_va, 0x01C, errs & 0x3cU);
++    g248_w32(g248_qup_va, 0x018, g248_r32(g248_qup_va, 0x018) & ((1U << 8) | (1U << 9)));
+     g248_qup_set_state(0U);
++    *st_out = (i2c_st & 0xffffU);
++    if (i2c_st & 0x380003cU) return -4;
+     if (!done) { *st_out |= 0xE300U; return -5; }
+     return 0;
+ }
+@@ -891,9 +1106,12 @@
+                 uint32_t stw = 0;
+                 delay(20000);
+                 /* Write F01_CTRL = 0x84 (CONFIGURED=1, NO_SLEEP=1, Normal Operation) */
+-                int rcw1 = g248_i2c_write_reg(0x4B, g248_f01_ctrl, 0x84U, &stw);
+-                /* Write F01_INT_EN0 = 0x0F (enable F01 + F12 interrupts) */
+-                int rcw2 = g248_i2c_write_reg(0x4B, (uint8_t)(g248_f01_ctrl + 1U), 0x0FU, &stw);
++                int rcw1 = -1, rcw2 = -1;
++                for (int rt = 0; rt < 3 && (rcw1 != 0 || rcw2 != 0); rt++) {
++                    if (rt > 0) delay(15000);
++                    rcw1 = g248_i2c_write_reg(0x4B, g248_f01_ctrl, 0x84U, &stw);
++                    rcw2 = g248_i2c_write_reg(0x4B, (uint8_t)(g248_f01_ctrl + 1U), 0x0FU, &stw);
++                }
+                 uint8_t f01_post[2] = {0}, f01c_post = 0;
+                 g248_i2c_read_reg(0x4B, g248_f01_data, f01_post, 2, &stw);
+                 g248_i2c_read_reg(0x4B, g248_f01_ctrl, &f01c_post, 1, &stw);
+@@ -1069,10 +1287,13 @@
+ 
+ extern "C" void g280_dump_proc_threads(int pid, const char *tag);
+ extern "C" volatile uint32_t g268_dq_enq, g268_dq_head, g268_dq_tail, g268_dq_qsz, g268_dq_lastsz;
++extern "C" volatile uint32_t g287_ev_rcv, g287_ev_snd, g287_ev_sz, g287_ev_mr;
++static uint32_t g287_last_rcv = 0, g287_last_snd = 0, g287_prints = 0;
+ extern "C" volatile uint32_t g269_dq2_enq, g269_dq2_head, g269_dq2_tail, g269_dq2_notif, g269_dq2_noport, g269_dq2_kr;
+ static volatile uint32_t g270_vsync_sent = 0;
+ static volatile uint32_t g275_bl_reqs = 0;
+ static volatile uint32_t g270_vsync_last_kr = 0;
++static volatile uint32_t g284_vsync_err, g284_vsync_on, g284_vsync_off, g284_params;
+ 
+ static IOService *g271_ud = nullptr;
+ static IOService *g271_ed = nullptr;
+@@ -1114,6 +1335,104 @@
+     return dict ? dict->getCount() : 0;
+ }
+ 
++static void (*g285_orig_dispatch)(IOService *, OSObject *, IOOptionBits) = nullptr;
++static volatile uint32_t g285_ev_logged = 0;
++
++static uint8_t g285_prev_tch[32];
++
++static int32_t g285_gi(OSObject *ev, uint32_t k) {
++    uintptr_t *vt = *(uintptr_t **)ev;
++    return ((int32_t (*)(OSObject *, uint32_t, IOOptionBits))vt[23])(ev, k, 0);
++}
++static void g285_si(OSObject *ev, uint32_t k, int32_t v) {
++    uintptr_t *vt = *(uintptr_t **)ev;
++    ((void (*)(OSObject *, uint32_t, int32_t, IOOptionBits))vt[24])(ev, k, v, 0);
++}
++
++static void g285_log_ev(const char *tag, OSObject *ev) {
++    if (!ev) return;
++    uintptr_t *vt = *(uintptr_t **)ev;
++    if (!vt) return;
++    uint32_t ty = ((uint32_t (*)(OSObject *, IOOptionBits))vt[18])(ev, 0);
++    if (ty != 11U) return;
++    int32_t mask = g285_gi(ev, 0xB0007U);
++    int32_t cmask = g285_gi(ev, 0xB0018U);
++    int32_t rng  = g285_gi(ev, 0xB0008U);
++    int32_t tch  = g285_gi(ev, 0xB0009U);
++    int32_t iden = g285_gi(ev, 0xB0006U);
++    int32_t ttyp = g285_gi(ev, 0xB0004U);
++    int32_t btn  = g285_gi(ev, 0xB0003U);
++    int32_t coll = g285_gi(ev, 0xB0016U);
++    int32_t disp = g285_gi(ev, 0xB0019U);
++    OSArray *ch  = *(OSArray **)((uint8_t *)ev + 24);
++    uint32_t nch = ch ? ch->getCount() : 0U;
++    g259_log_str("[HID-EV] "); g259_log_str(tag);
++    g259_log_str(" tp="); g259_log_u32((uint32_t)ttyp);
++    g259_log_str(" m=0x"); g259_log_hex32((uint32_t)mask);
++    g259_log_str(" cm=0x"); g259_log_hex32((uint32_t)cmask);
++    g259_log_str(" r="); g259_log_u32((uint32_t)rng);
++    g259_log_str(" t="); g259_log_u32((uint32_t)tch);
++    g259_log_str(" id="); g259_log_u32((uint32_t)iden);
++    g259_log_str(" b="); g259_log_u32((uint32_t)btn);
++    g259_log_str(" c="); g259_log_u32((uint32_t)coll);
++    g259_log_str(" di="); g259_log_u32((uint32_t)disp);
++    g259_log_str(" nch="); g259_log_u32(nch);
++    g259_log_str("\r\n");
++}
++
++static void g285_wrap_dispatch(IOService *self, OSObject *ev, IOOptionBits opts) {
++    if (ev) {
++        uintptr_t *vt = *(uintptr_t **)ev;
++        uint32_t ty = vt ? ((uint32_t (*)(OSObject *, IOOptionBits))vt[18])(ev, 0) : 0U;
++        if (ty == 11U) {
++            uint32_t n = __atomic_load_n(&g285_ev_logged, __ATOMIC_RELAXED);
++            if (n < 8U) g285_log_ev("P0", ev);
++            int32_t any = g285_gi(ev, 0xB0009U) ? 1 : 0;
++            int32_t pmask = g285_gi(ev, 0xB0007U);
++            int32_t cmask_out = 0;
++            OSArray *ch = *(OSArray **)((uint8_t *)ev + 24);
++            if (ch) {
++                uint32_t nch = ch->getCount();
++                for (uint32_t i = 0; i < nch; i++) {
++                    OSObject *c = ch->getObject(i);
++                    if (!c) continue;
++                    uintptr_t *cvt = *(uintptr_t **)c;
++                    if (!cvt || ((uint32_t (*)(OSObject *, IOOptionBits))cvt[18])(c, 0) != 11U) continue;
++                    if (n < 8U && i == 0U) g285_log_ev("C0", c);
++                    int32_t id = g285_gi(c, 0xB0006U);
++                    int32_t t = g285_gi(c, 0xB0009U) ? 1 : 0;
++                    int32_t m = g285_gi(c, 0xB0007U);
++                    if (id >= 0 && id < 32) {
++                        if (!g285_prev_tch[id] && t) {
++                            m = 0x23; /* Touch|Range|Identity (NativeHID.cpp) */
++                            g285_si(c, 0xB0007U, m);
++                        }
++                        g285_prev_tch[id] = (uint8_t)t;
++                    }
++                    int32_t stable_ix = (id >= 2 && id < 12) ? (id - 2) : (int32_t)i;
++                    g285_si(c, 0xB0005U, stable_ix); /* Stable Index = id - 2 */
++                    g285_si(c, 0xB0003U, t);         /* ButtonMask = d ? 1 : 0 */
++                    g285_si(c, 0xB0019U, 1);         /* IsDisplayIntegrated */
++                    cmask_out |= m;
++                    if (n < 8U && i == 0U) g285_log_ev("C1", c);
++                }
++            }
++            if (cmask_out == 0) cmask_out = pmask;
++            g285_si(ev, 0xB0006U, 0);          /* Parent Identity = 0 (NativeHID.cpp) */
++            g285_si(ev, 0xB0004U, 3);          /* kIOHIDDigitizerTransducerTypeHand */
++            g285_si(ev, 0xB0007U, cmask_out);  /* EventMask */
++            g285_si(ev, 0xB0018U, cmask_out);  /* ChildEventMask */
++            g285_si(ev, 0xB0019U, 1);          /* IsDisplayIntegrated */
++            g285_si(ev, 0xB0003U, any);        /* ButtonMask */
++            if (n < 8U) {
++                __atomic_add_fetch(&g285_ev_logged, 1U, __ATOMIC_RELAXED);
++                g285_log_ev("P1", ev);
++            }
++        }
++    }
++    if (g285_orig_dispatch) g285_orig_dispatch(self, ev, opts);
++}
++
+ static void g274_try_attach_event_driver(void) {
+     if (!g271_ud || g271_ed) return;
+     static bool g274_ed_tried = false;
+@@ -1142,6 +1461,12 @@
+         ed_props->setObject("DisplayIntegrated", kOSBooleanTrue);
+         ed_props->setObject("Built-In", kOSBooleanTrue);
+         ed_props->setObject("HIDServiceSupport", kOSBooleanTrue);
++        if (OSNumber *sw = OSNumber::withNumber((unsigned long long)(68U << 16), 32)) {
++            ed_props->setObject("SurfaceWidth", sw); sw->release();
++        }
++        if (OSNumber *sh = OSNumber::withNumber((unsigned long long)(121U << 16), 32)) {
++            ed_props->setObject("SurfaceHeight", sh); sh->release();
++        }
+         OSString *ucc = OSString::withCString("IOHIDEventServiceUserClient");
+         if (ucc) { ed_props->setObject("IOUserClientClass", ucc); ucc->release(); }
+         /* V278: built-in iOS digitizer must NOT set displayUUID (backboardd @ 0x10003afe8) */
+@@ -1150,6 +1475,17 @@
+             g271_ed = ed;
+             g249_hid_svc = ed;
+             g259_log_str("[HID-UD] Apple IOHIDEventDriver started & registered on IOHIDInterface!\r\n");
++            uintptr_t *orig_vt = *(uintptr_t **)ed;
++            if (orig_vt && orig_vt[198] > 0xFFFF000000000000ULL) {
++                static uintptr_t g285_vt_copy[256];
++                for (int vi = 0; vi < 256; vi++) g285_vt_copy[vi] = orig_vt[vi];
++                g285_orig_dispatch = (void (*)(IOService *, OSObject *, IOOptionBits))orig_vt[198];
++                g285_vt_copy[198] = (uintptr_t)&g285_wrap_dispatch;
++                *(uintptr_t **)ed = g285_vt_copy;
++                g259_log_str("[HID-EV] wrapped IOHIDEventDriver::dispatchEvent slot=198\r\n");
++            } else {
++                g259_log_str("[HID-EV] skipped wrap (bad slot 198)\r\n");
++            }
+         } else {
+             g259_log_str("[HID-UD] IOHIDEventDriver init/attach/start FAILED\r\n");
+             ed->release();
+@@ -1272,6 +1608,10 @@
+ }
+ 
+ static uint32_t g249_mt_prev_mask = 0;
++static uint32_t g284_suppressed, g284_hid_errors, g284_edges;
++static uint64_t g284_last_report;
++static uint64_t g284_last_hw;
++static uint32_t g284_hw_mask;
+ static uint32_t g249_mt_last_x[4] = {0, 0, 0, 0};
+ static uint32_t g249_mt_last_y[4] = {0, 0, 0, 0};
+ 
+@@ -1280,6 +1620,23 @@
+     if (!g271_ud) return;
+     uint32_t changed_mask = mask | g249_mt_prev_mask;
+     if (changed_mask == 0U) return;
++    const uint64_t timestamp = mach_absolute_time();
++    if (mask == g249_mt_prev_mask) {
++        bool moved = false;
++        for (unsigned i = 0; i < 4U; ++i) {
++            if (!(mask & (1U << i))) continue;
++            const uint32_t px = g249_mt_last_x[i], py = g249_mt_last_y[i];
++            uint32_t dx = xs[i] > px ? xs[i] - px : px - xs[i];
++            uint32_t dy = ys[i] > py ? ys[i] - py : py - ys[i];
++            if (dx >= 4U || dy >= 4U) moved = true;
++        }
++        uint64_t gap;
++        nanoseconds_to_absolutetime(16000000ULL, &gap);
++        if (!moved || timestamp - g284_last_report < gap) {
++            ++g284_suppressed;
++            return;
++        }
++    }
+ 
+     const uint32_t inset = __atomic_load_n(&g283_panel_inset, __ATOMIC_ACQUIRE);
+     const uint32_t end_y = 2159U - inset;
+@@ -1333,7 +1690,16 @@
+         buf->release();
+     }
+ 
++    if (hr != kIOReturnSuccess) {
++        if (++g284_hid_errors <= 4U) {
++            g259_log_str("[UI-HID-ERR] hr=0x"); g259_log_hex32((uint32_t)hr);
++            g259_log_str("\r\n");
++        }
++        return; // allow an unsent edge to be retried by the next poll
++    }
++    g284_last_report = timestamp;
+     uint32_t prev = g249_mt_prev_mask;
++    if (prev != mask) ++g284_edges;
+     g249_mt_prev_mask = mask;
+     g249_prev_active = (mask != 0U) ? 1U : 0U;
+     uint64_t evn = __atomic_add_fetch(&g249_hid_events, 1ULL, __ATOMIC_RELAXED);
+@@ -1415,8 +1781,9 @@
+     uint64_t pc = __atomic_load_n(&g248_touch.poll_cnt, __ATOMIC_RELAXED);
+     uint32_t polls = (uint32_t)(pc >> 32) + 1U;
+     uint32_t errs = (uint32_t)(pc & 0xffffffffU);
+-    if (__atomic_exchange_n(&g268_want_diag, 0U, __ATOMIC_ACQ_REL)) {
+-        __atomic_store_n(&g283_request, 1U, __ATOMIC_RELEASE);
++    uint32_t diag = __atomic_exchange_n(&g268_want_diag, 0U, __ATOMIC_ACQ_REL);
++    if (diag) {
++        if (diag == 1U) __atomic_store_n(&g283_request, 1U, __ATOMIC_RELEASE);
+         uint32_t ncli = g264_client_count(g249_hid_svc);
+         uint32_t rdy = g249_hid_svc ? *(const uint8_t *)((const uint8_t *)g249_hid_svc + 184) : 0U;
+         g259_log_str("[DIAG] swaps="); g259_log_u32((uint32_t)__atomic_load_n(&g189_fb.fb_swaps, __ATOMIC_RELAXED));
+@@ -1471,25 +1838,57 @@
+         g259_log_str(" flo=0x"); g259_log_hex32((uint32_t)__atomic_load_n(&g189_fb.fb_sels_lo, __ATOMIC_RELAXED));
+         g259_log_str(" fhi=0x"); g259_log_hex32((uint32_t)__atomic_load_n(&g189_fb.fb_sels_hi, __ATOMIC_RELAXED));
+         g259_log_str("\r\n");
++        g259_log_str("[V284-CLOCK] on="); g259_log_u32(g284_vsync_on);
++        g259_log_str(" off="); g259_log_u32(g284_vsync_off);
++        g259_log_str(" err="); g259_log_u32(g284_vsync_err);
++        g259_log_str(" params="); g259_log_u32(g284_params);
++        g259_log_str(" polls="); g259_log_u32(polls);
++        g259_log_str(" i2cerr="); g259_log_u32(errs);
++        g259_log_str(" changes="); g259_log_u32(g284_changes);
++        g259_log_str(" hash="); g259_log_hex32(g284_frame_hash);
++        g259_log_str(" edges="); g259_log_u32(g284_edges);
++        g259_log_str(" merged="); g259_log_u32(g284_suppressed);
++        g259_log_str(" hiderr="); g259_log_u32(g284_hid_errors);
++        g259_log_str("\r\n");
++        g259_log_str("[SB-EVF] rcv="); g259_log_u32(__atomic_load_n(&g287_ev_rcv, __ATOMIC_RELAXED));
++        g259_log_str(" snd="); g259_log_u32(__atomic_load_n(&g287_ev_snd, __ATOMIC_RELAXED));
++        g259_log_str(" sz="); g259_log_u32(__atomic_load_n(&g287_ev_sz, __ATOMIC_RELAXED));
++        g259_log_str(" mr=0x"); g259_log_hex32(__atomic_load_n(&g287_ev_mr, __ATOMIC_RELAXED));
++        g259_log_str("\r\n");
+         g280_dump_proc_threads(4, "SB");
+         g280_dump_proc_threads(8, "BB");
+     }
++    if (__atomic_load_n(&g249_hid_events, __ATOMIC_RELAXED) > 0ULL && g287_prints < 24U) {
++        uint32_t rv = __atomic_load_n(&g287_ev_rcv, __ATOMIC_RELAXED);
++        uint32_t sv = __atomic_load_n(&g287_ev_snd, __ATOMIC_RELAXED);
++        if (rv != g287_last_rcv || sv != g287_last_snd) {
++            g287_last_rcv = rv; g287_last_snd = sv; g287_prints++;
++            g259_log_str("[SB-EVF] rcv="); g259_log_u32(rv);
++            g259_log_str(" snd="); g259_log_u32(sv);
++            g259_log_str(" sz="); g259_log_u32(__atomic_load_n(&g287_ev_sz, __ATOMIC_RELAXED));
++            g259_log_str("\r\n");
++        }
++    }
++    uint64_t idleTime;
++    nanoseconds_to_absolutetime(1500000000ULL, &idleTime);
++    if (g268_synth_mode && !g268_synth_step &&
++        (g249_mt_prev_mask || (g284_last_hw && mach_absolute_time()-g284_last_hw < idleTime))) {
++        g259_log_str("[UI-SYNTH] busy\r\n");
++        g268_synth_mode = 0U;
++    }
+     if (g268_synth_mode == 1U) {
+         uint32_t stp = g268_synth_step++;
+-        if (stp < 5U) {
+-            g249_dispatch_touch(1U, 680U, 790U);
+-        } else {
+-            g249_dispatch_touch(0U, 680U, 790U);
++        uint32_t xs[4] = {670U}, ys[4] = {259U};
++        if (!stp) g249_dispatch_mt(1U, xs, ys);
++        if (stp >= 12U) {
++            g249_dispatch_mt(0U, xs, ys);
+             g268_synth_mode = 0U;
+         }
+     } else if (g268_synth_mode == 2U) {
+         uint32_t stp = g268_synth_step++;
+-        if (stp < 15U) {
+-            g249_dispatch_touch(1U, 850U - stp * 45U, 1200U);
+-        } else {
+-            g249_dispatch_touch(0U, 175U, 1200U);
+-            g268_synth_mode = 0U;
+-        }
++        uint32_t xs[4] = {850U - (stp < 16U ? stp : 15U) * 45U}, ys[4] = {1200U};
++        g249_dispatch_mt(stp < 16U ? 1U : 0U, xs, ys);
++        if (stp >= 16U) g268_synth_mode = 0U;
+     } else if (g248_touch_ic == 1U && (g248_f12_data || g248_f11_data)) {
+         uint8_t buf[32] = {0};
+         uint32_t st = 0;
+@@ -1517,6 +1916,8 @@
+                 __atomic_store_n(&g248_touch.touch_xy, cur & ~(1ULL << 40), __ATOMIC_RELEASE);
+             }
+             g248_consec_errs = 0;
++            if (mask || g284_hw_mask) g284_last_hw = mach_absolute_time();
++            g284_hw_mask = mask;
+             g249_dispatch_mt(mask, xs, ys);
+         } else {
+             errs++;
+@@ -1594,23 +1995,70 @@
+ 
+ class IOMobileFramebuffer;
+ 
+-/* Stage 179 / V270: 60Hz IOMobileFramebuffer VSync async notifications */
+-static OSAsyncReference64 g270_vsync_refs[4];
+-static uint32_t g270_vsync_sels[4] = {0, 0, 0, 0};
+-static volatile uint32_t g270_vsync_active[4] = {0, 0, 0, 0};
+-static volatile uint32_t g270_vsync_started = 0;
+-static thread_call_t g270_vsync_tc = nullptr;
+-static void g270_start_vsync(void);
+-
++/* 20F66 IOMFB uses IOConnectSetNotificationPort and a synchronous
++ * selector 72. Only type 5 subscribes to the display clock. */
+ class IOMobileFramebufferUserClient : public IOUserClient {
+-public:
+-    static IOReturn g270_send_async(OSAsyncReference64 ref, IOReturn res, io_user_reference_t *a, UInt32 n) {
+-        return IOUserClient::sendAsyncResult64(ref, res, a, n);
+-    }
+ private:
+     OSDeclareDefaultStructors(IOMobileFramebufferUserClient);
+     IOService *fOwner;
+-    mach_port_t fNotifyPort;
++    enum { kVSync = 5, kNotifyTypes = 16 };
++    mach_port_t fPorts[kNotifyTypes];
++    IOLock *fVLock;
++    thread_call_t fVCall;
++    bool fClosing, fEnabled;
++    uint64_t fEpoch, fPeriod, fDeadline;
++    uint32_t fBackoff;
++    OSAsyncReference64 fRef;
++
++    void armLocked() {
++        if (fClosing || !fEnabled || fPorts[kVSync] == MACH_PORT_NULL) return;
++        uint64_t now = mach_absolute_time();
++        fDeadline = fEpoch + ((now - fEpoch) / fPeriod + 1ULL + fBackoff) * fPeriod;
++        thread_call_enter_delayed(fVCall, fDeadline);
++    }
++    static void tick(thread_call_param_t p0, thread_call_param_t) {
++        IOMobileFramebufferUserClient *u = (IOMobileFramebufferUserClient *)p0;
++        IOLockLock(u->fVLock);
++        if (!u->fClosing && u->fEnabled && u->fPorts[kVSync] != MACH_PORT_NULL) {
++            const uint64_t now = mach_absolute_time(), interval = u->fPeriod;
++            if (now >= u->fDeadline) {
++                const uint64_t frame = (now - u->fEpoch) / interval;
++                const uint64_t ts = u->fEpoch + frame * interval;
++                /* NotifyCallbackFuncs[5] reconstructs three values from
++                 * six consecutive words, each carried in a 64-bit slot. */
++                io_user_reference_t a[6] = { (uint32_t)frame, frame >> 32,
++                    (uint32_t)ts, ts >> 32, (uint32_t)interval, interval >> 32 };
++                IOReturn kr = sendAsyncResult64WithOptions(u->fRef, kIOReturnSuccess,
++                    a, 6, kIOUserNotifyOptionCanDrop);
++                __atomic_store_n(&g270_vsync_last_kr, (uint32_t)kr, __ATOMIC_RELAXED);
++                if (kr == kIOReturnSuccess) {
++                    u->fBackoff = 0U;
++                    __atomic_add_fetch(&g270_vsync_sent, 1U, __ATOMIC_RELAXED);
++                } else {
++                    __atomic_add_fetch(&g284_vsync_err, 1U, __ATOMIC_RELAXED);
++                    if ((uint32_t)kr == (uint32_t)MACH_SEND_TIMED_OUT && u->fBackoff < 5U)
++                        ++u->fBackoff;
++                    if ((uint32_t)kr == (uint32_t)MACH_SEND_INVALID_DEST) u->fEnabled = false;
++                }
++            }
++            u->armLocked();
++        }
++        IOLockUnlock(u->fVLock);
++    }
++    void shutdownClock() {
++        if (!fVLock) return;
++        IOLockLock(fVLock);
++        fClosing = true;
++        fEnabled = false;
++        IOLockUnlock(fVLock);
++        if (fVCall) thread_call_cancel_wait(fVCall);
++        for (unsigned n = 0; n < kNotifyTypes; ++n) {
++            if (fPorts[n] != MACH_PORT_NULL) {
++                releaseNotificationPort(fPorts[n]);
++                fPorts[n] = MACH_PORT_NULL;
++            }
++        }
++    }
+     uint32_t fSwapSeq;
+ public:
+     virtual bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) override {
+@@ -1618,7 +2066,18 @@
+             return false;
+         }
+         fOwner = nullptr;
+-        fNotifyPort = MACH_PORT_NULL;
++        bzero(fPorts, sizeof(fPorts));
++        bzero(fRef, sizeof(fRef));
++        fEnabled = fClosing = false;
++        fBackoff = 0U;
++        fEpoch = mach_absolute_time();
++        nanoseconds_to_absolutetime(16666667ULL, &fPeriod);
++        if (!fPeriod) return false;
++        fVLock = IOLockAlloc();
++        if (!fVLock) return false;
++        fVCall = thread_call_allocate_with_options(tick, this, THREAD_CALL_PRIORITY_KERNEL,
++            THREAD_CALL_OPTIONS_ONCE);
++        if (!fVCall) return false;
+         fSwapSeq = 0;
+         return true;
+     }
+@@ -1633,11 +2092,33 @@
+         return fOwner != nullptr;
+     }
+     virtual IOReturn clientClose(void) override {
++        shutdownClock();
+         terminate();
+         return kIOReturnSuccess;
+     }
++    virtual void free(void) override {
++        shutdownClock();
++        if (fVCall) thread_call_free(fVCall);
++        if (fVLock) IOLockFree(fVLock);
++        IOUserClient::free();
++    }
+     virtual IOReturn registerNotificationPort(mach_port_t port, UInt32 type, io_user_reference_t refCon __unused) override {
+-        fNotifyPort = port;
++        if (type >= kNotifyTypes) return kIOReturnBadArgument;
++        IOLockLock(fVLock);
++        if (fClosing) {
++            IOLockUnlock(fVLock);
++            return kIOReturnNotOpen;
++        }
++        mach_port_t old = fPorts[type];
++        fPorts[type] = port;
++        if (type == kVSync) {
++            setAsyncReference64(fRef, port, fRef[kIOAsyncCalloutFuncIndex],
++                fRef[kIOAsyncCalloutRefconIndex], current_task());
++            if (port == MACH_PORT_NULL) thread_call_cancel(fVCall);
++            else armLocked();
++        }
++        IOLockUnlock(fVLock);
++        if (old != MACH_PORT_NULL) releaseNotificationPort(old);
+         g225_ntfy_cnt++;
+         g225_ntfy_mask |= (1U << (type & 15U));
+         g225_update_pwr_ntfy();
+@@ -1660,17 +2141,7 @@
+                 uint64_t ai = __atomic_load_n(&g238_surf.fb_async_info, __ATOMIC_RELAXED);
+                 uint64_t cnt = (ai >> 32) + 1ULL;
+                 __atomic_store_n(&g238_surf.fb_async_info, (cnt << 32) | ((uint64_t)selector & 0xffffffffULL), __ATOMIC_RELEASE);
+-                uint32_t slot = (uint32_t)((cnt - 1ULL) & 3ULL);
+-                for (uint32_t j = 0; j < 4U; j++) {
+-                    if (g270_vsync_active[j] && g270_vsync_sels[j] == selector) { slot = j; break; }
+-                }
+-                __atomic_store_n(&g270_vsync_active[slot], 0U, __ATOMIC_RELEASE);
+-                memcpy(g270_vsync_refs[slot], args->asyncReference, sizeof(OSAsyncReference64));
+-                g270_vsync_sels[slot] = selector;
+-                __atomic_store_n(&g270_vsync_active[slot], 1U, __ATOMIC_RELEASE);
+-                g270_start_vsync();
+-                g259_log_str("[FB-ASYNC] slot="); g259_log_u32(slot);
+-                g259_log_str(" sel="); g259_log_u32(selector);
++                g259_log_str("[FB-ASYNC] sel="); g259_log_u32(selector);
+                 g259_log_str(" in="); g259_log_u32(args->scalarInputCount);
+                 g259_log_str(" port=0x"); g259_log_hex32((uint32_t)(uintptr_t)args->asyncWakePort);
+                 g259_log_str("\r\n");
+@@ -1720,7 +2191,7 @@
+         case 8: /* GetDisplaySize: 0 in, 2 scalar out (width, height) */
+             if (args->scalarOutput && args->scalarOutputCount >= 2) {
+                 args->scalarOutput[0] = 1080ULL;
+-                args->scalarOutput[1] = 1920ULL;
++                args->scalarOutput[1] = 2160ULL; /* R22-FULLSCREEN */
+                 args->scalarOutputCount = 2;
+                 return kIOReturnSuccess;
+             }
+@@ -1740,7 +2211,7 @@
+             }
+             return kIOReturnBadArgument;
+         case 5: /* SwapEnd (1132-byte struct: +80=swap_id, +84=surf[0], +88=surf[1], +260=layer_mask) */
+-        case 68: /* SwapEnd / SwapSetLayer submit */
++            if (!args->structureInput || args->structureInputSize < 264) return kIOReturnBadArgument;
+             {
+                 uint64_t sw = __atomic_add_fetch(&g189_fb.fb_swaps, 1ULL, __ATOMIC_RELAXED);
+                 if (sw <= 10ULL || (sw % 60ULL) == 0ULL) {
+@@ -1789,6 +2260,7 @@
+                 g259_log_str(" sid="); g259_log_u32((uint32_t)__atomic_load_n(&g224_blit.surf_cap_id, __ATOMIC_RELAXED));
+                 g259_log_str(" inset="); g259_log_u32(__atomic_load_n(&g283_panel_inset, __ATOMIC_RELAXED));
+                 g259_log_str(" chroma="); g259_log_u32(__atomic_load_n(&g283_chroma, __ATOMIC_RELAXED));
++                g259_log_str(" hash="); g259_log_hex32(g284_frame_hash);
+                 g259_log_str("\r\n");
+             } else if (args->structureInput && args->structureInputSize >= 16) {
+                 uint64_t w0 = 0, w1 = 0;
+@@ -1849,12 +2321,42 @@
+                 return kIOReturnSuccess;
+             }
+             return kIOReturnBadArgument;
+-        case 72: /* EnableVSyncNotifications */
+-            g259_log_str("[FB-SEL72] in="); g259_log_u32(args->scalarInputCount);
+-            g259_log_str(" st="); g259_log_u32(args->structureInputSize);
+-            g259_log_str(" port=0x"); g259_log_hex32((uint32_t)(uintptr_t)args->asyncWakePort);
+-            g259_log_str("\r\n");
++        case 68: /* SetParameter, not a frame */
++            __atomic_add_fetch(&g284_params, 1U, __ATOMIC_RELAXED);
++            return kIOReturnSuccess;
++        case 72: {
++            if (!args->scalarInput || args->scalarInputCount != 4U ||
++                args->scalarInput[2] >= kNotifyTypes) return kIOReturnBadArgument;
++            const uint32_t type = (uint32_t)args->scalarInput[2];
++            const bool enable = args->scalarInput[0] != 0ULL;
++            IOLockLock(fVLock);
++            if (fClosing) {
++                IOLockUnlock(fVLock);
++                return kIOReturnNotOpen;
++            }
++            const bool registered = fPorts[type] != MACH_PORT_NULL;
++            uint32_t cnt = 0;
++            if (type == kVSync) {
++                fEnabled = enable;
++                fBackoff = 0U;
++                bzero(fRef, sizeof(fRef));
++                setAsyncReference64(fRef, fPorts[type], args->scalarInput[0],
++                    args->scalarInput[1], current_task());
++                if (enable) armLocked();
++                else thread_call_cancel(fVCall);
++                cnt = __atomic_add_fetch(enable ? &g284_vsync_on : &g284_vsync_off, 1U, __ATOMIC_RELAXED);
++            }
++            IOLockUnlock(fVLock);
++            if (cnt <= 4U || cnt % 120U == 0U) {
++                g259_log_str("[FB-SEL72] type="); g259_log_u32(type);
++                g259_log_str(" on="); g259_log_u32(enable);
++                g259_log_str(" port="); g259_log_u32(registered);
++                g259_log_str(" ticks="); g259_log_u32((uint32_t)fPeriod);
++                g259_log_str(" count="); g259_log_u32(cnt);
++                g259_log_str("\r\n");
++            }
+             return kIOReturnSuccess;
++        }
+         default:
+             /* Safe zeroed success for auxiliary queries (dot pitch, color, brightness, etc.) */
+             return kIOReturnSuccess;
+@@ -1864,38 +2366,6 @@
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+ 
+-static void g270_vsync_cb(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused) {
+-    uint64_t now = mach_absolute_time();
+-    uint32_t seq = __atomic_load_n(&g270_vsync_sent, __ATOMIC_RELAXED) + 1U;
+-    io_user_reference_t vargs[3] = { now, 320000ULL /* 1/60s @ 19.2MHz */, (uint64_t)seq };
+-    for (uint32_t i = 0; i < 4U; i++) {
+-        if (__atomic_load_n(&g270_vsync_active[i], __ATOMIC_ACQUIRE)) {
+-            IOReturn kr = IOMobileFramebufferUserClient::g270_send_async(g270_vsync_refs[i], kIOReturnSuccess, vargs, 3);
+-            __atomic_store_n(&g270_vsync_last_kr, (uint32_t)kr, __ATOMIC_RELAXED);
+-            if (kr == kIOReturnSuccess) {
+-                __atomic_add_fetch(&g270_vsync_sent, 1U, __ATOMIC_RELAXED);
+-            } else if ((uint32_t)kr == 0x10000003U /* MACH_SEND_INVALID_DEST */) {
+-                __atomic_store_n(&g270_vsync_active[i], 0U, __ATOMIC_RELEASE);
+-            }
+-        }
+-    }
+-    if (g270_vsync_tc) {
+-        uint64_t dl = 0;
+-        clock_interval_to_deadline(16U, kMillisecondScale, &dl);
+-        thread_call_enter_delayed(g270_vsync_tc, dl);
+-    }
+-}
+-
+-static void g270_start_vsync(void) {
+-    if (__atomic_exchange_n(&g270_vsync_started, 1U, __ATOMIC_ACQ_REL)) return;
+-    g270_vsync_tc = thread_call_allocate(g270_vsync_cb, nullptr);
+-    if (g270_vsync_tc) {
+-        uint64_t dl = 0;
+-        clock_interval_to_deadline(16U, kMillisecondScale, &dl);
+-        thread_call_enter_delayed(g270_vsync_tc, dl);
+-    }
+-}
+-
+ class IOMobileFramebuffer : public IOService {
+     OSDeclareDefaultStructors(IOMobileFramebuffer);
+ public:
+@@ -1958,7 +2428,8 @@
+     bl->setProperty("IOClass", "AppleARMBacklight");
+     bl->setProperty("backlight-control", kOSBooleanTrue);
+     bl->setProperty("brightness", 800ULL, 32);
+-    bl->setProperty("IOMFBUUID", "47303334-3544-0000-0000-000000000001");
++    /* R17-FIX-NAN: built-in main LCD must have uniqueId==nil so backboardd isMainDisplayUUID(nil)==YES */
++    //     bl->setProperty("IOMFBUUID", "47303334-3544-0000-0000-000000000001");
+     OSDictionary *params = OSDictionary::withCapacity(2);
+     OSDictionary *bdict = OSDictionary::withCapacity(3);
+     if (params && bdict) {
+@@ -1997,16 +2468,17 @@
+     fb->setProperty("IOUserClientClass", "IOMobileFramebufferUserClient");
+     fb->setProperty("BuiltIn", kOSBooleanTrue);
+     fb->setProperty("canvas-width", 1080ULL, 32);
+-    fb->setProperty("canvas-height", 1920ULL, 32);
++    fb->setProperty("canvas-height", 2160ULL, 32); /* R22-FULLSCREEN */
+     fb->setProperty("canvas_width", 1080ULL, 32);
+-    fb->setProperty("canvas_height", 1920ULL, 32);
++    fb->setProperty("canvas_height", 2160ULL, 32); /* R22-FULLSCREEN */
+     fb->setProperty("display-width", 1080ULL, 32);
+-    fb->setProperty("display-height", 1920ULL, 32);
+-    fb->setProperty("IOMFBMaxSrcPixels", 1080ULL * 1920ULL, 32);
++    fb->setProperty("display-height", 2160ULL, 32); /* R22-FULLSCREEN */
++    fb->setProperty("IOMFBMaxSrcPixels", 1080ULL * 2160ULL, 32); /* R22-FULLSCREEN */
+     /* Let QuartzCore use its clean 1/60s default (IOMFBDisplayRefresh expects a CFDictionary). */
+     fb->setProperty("DisplayWidth", 1080ULL, 32);
+-    fb->setProperty("DisplayHeight", 1920ULL, 32);
+-    fb->setProperty("IOMFBUUID", "47303334-3544-0000-0000-000000000001");
++    fb->setProperty("DisplayHeight", 2160ULL, 32); /* R22-FULLSCREEN */
++    /* R17-FIX-NAN: built-in main LCD must have uniqueId==nil so backboardd isMainDisplayUUID(nil)==YES */
++    //     fb->setProperty("IOMFBUUID", "47303334-3544-0000-0000-000000000001");
+     g259_usb_start();
+     g282_register_adreno530_accelerator(provider);
+     {
+@@ -2019,6 +2491,27 @@
+         if (maxl) maxl->release();
+         if (layers) layers->release();
+     }
++    { /* R25-ALIGN64 */
++        OSDictionary *sreq = OSDictionary::withCapacity(2);
++        OSNumber *align64 = OSNumber::withNumber(64ULL, 32);
++        if (sreq && align64) {
++            sreq->setObject("StrideLinearHorizontal", align64);
++            sreq->setObject("StrideLinearVertical", align64);
++            fb->setProperty("DisplayPipeStrideRequirements", sreq);
++        }
++        if (align64) align64->release();
++        if (sreq) sreq->release();
++    }
++    { /* R25-ALIGN64 */
++        OSDictionary *pba = OSDictionary::withCapacity(1);
++        OSNumber *palign = OSNumber::withNumber(64ULL, 32);
++        if (pba && palign) {
++            pba->setObject("PlaneBaseAlignmentLinear", palign);
++            fb->setProperty("DisplayPipePlaneBaseAlignment", pba);
++        }
++        if (palign) palign->release();
++        if (pba) pba->release();
++    }
+     if (!fb->attach(provider)) {
+         fb->release();
+         return;
+--- a/iokit/Kernel/g259_dwc3_serial.h
++++ b/iokit/Kernel/g259_dwc3_serial.h
+@@ -23,6 +23,333 @@
+ static volatile uint32_t g281_want_gpu_smoke = 0;
+ static void g281_trigger_gpu_smoke(void);
+ static volatile uint32_t g268_reboot_ticks = 0;
++/* R35-USB-UFS-CMDS */
++/* R35-FWD-FIX */
++static void g259_log_str(const char *s);
++static volatile uint32_t g35_rx_cmds = 0;
++static volatile uint32_t g35_rx_bytes = 0;
++static inline void g35_log_hex32(uint32_t v) {
++    static const char hx[] = "0123456789abcdef";
++    char b[9];
++    for (int i = 0; i < 8; i++) b[i] = hx[(v >> (28 - i * 4)) & 0xFU];
++    b[8] = 0;
++    g259_log_str(b);
++}
++/* R36-UFS-REGS + R37-UFS-GPT-RO (clean C++ helpers, dma passed by param) */
++static volatile uint32_t *g36_ufs_va = 0;
++static uint8_t r37_tag = 1U;
++
++static inline uint32_t r37_be32(volatile uint8_t *b, uint32_t off) {
++    return ((uint32_t)b[off] << 24) | ((uint32_t)b[off + 1U] << 16) |
++           ((uint32_t)b[off + 2U] << 8) | (uint32_t)b[off + 3U];
++}
++static inline uint32_t r37_le32(volatile uint8_t *b, uint32_t off) {
++    return (uint32_t)b[off] | ((uint32_t)b[off + 1U] << 8) |
++           ((uint32_t)b[off + 2U] << 16) | ((uint32_t)b[off + 3U] << 24);
++}
++static inline uint64_t r37_le64(volatile uint8_t *b, uint32_t off) {
++    return (uint64_t)r37_le32(b, off) | ((uint64_t)r37_le32(b, off + 4U) << 32);
++}
++
++static uint32_t r37_scsi_ro(volatile uint32_t *ufs,
++                            volatile uint32_t *utrl_w, volatile uint8_t *ucd_b,
++                            volatile uint32_t *prdt_w, uint64_t ucd_pa, uint64_t data_pa,
++                            uint8_t lun, const uint8_t *cdb, uint32_t cdb_len, uint32_t dlen,
++                            uint32_t *ocs_out, uint32_t *st_out) {
++    for (uint32_t i = 0; i < 8U; i++) utrl_w[i] = 0U;
++    for (uint32_t i = 0; i < 1040U; i++) ucd_b[i] = 0U;
++
++    ucd_b[0] = 0x01U; /* COMMAND UPIU */
++    ucd_b[1] = dlen ? 0x40U : 0x00U; /* R (device->host) */
++    ucd_b[2] = lun;
++    ucd_b[3] = ++r37_tag;
++    ucd_b[12] = (uint8_t)(dlen >> 24);
++    ucd_b[13] = (uint8_t)(dlen >> 16);
++    ucd_b[14] = (uint8_t)(dlen >> 8);
++    ucd_b[15] = (uint8_t)(dlen);
++    for (uint32_t i = 0; i < cdb_len; i++) ucd_b[16U + i] = cdb[i];
++
++    /* R39-UFSHCI11-CT0: UFSHCI v1.1 (0x00010100) requires CT=0 (UTP_CMD_TYPE_SCSI) for SCSI COMMAND UPIUs */
++    utrl_w[0] = (0U << 28) | ((dlen ? 2U : 0U) << 25) | (1U << 24);
++    utrl_w[2] = 0x0FU;
++    utrl_w[4] = (uint32_t)ucd_pa;
++    utrl_w[5] = (uint32_t)(ucd_pa >> 32);
++    utrl_w[6] = ((512U / 4U) << 16) | (512U / 4U);
++    if (dlen) {
++        prdt_w[0] = (uint32_t)data_pa;
++        prdt_w[1] = (uint32_t)(data_pa >> 32);
++        prdt_w[2] = 0U;
++        prdt_w[3] = dlen - 1U;
++        utrl_w[7] = ((1024U / 4U) << 16) | 1U;
++    } else {
++        utrl_w[7] = 0U;
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++
++    ufs[0x20 / 4] = 1U; /* ack previous UTRCS */
++    ufs[0x58 / 4] = 1U;
++    __asm__ volatile("dsb sy" ::: "memory");
++
++    uint64_t t0 = 0, t1 = 0;
++    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(t0));
++    while (ufs[0x58 / 4] & 1U) {
++        __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(t1));
++        if ((t1 - t0) > 1920000ULL) { /* 100 ms @ 19.2 MHz */
++            ufs[0x5C / 4] = ~1U;
++            __asm__ volatile("dsb sy" ::: "memory");
++            *ocs_out = utrl_w[2] & 0xFFU;
++            *st_out = ufs[0x20 / 4];
++            return 1U;
++        }
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++    *ocs_out = utrl_w[2] & 0xFFU;
++    *st_out = ucd_b[512U + 7U];
++    if (*ocs_out != 0U) return 2U;
++    if (ucd_b[512U + 0U] != 0x21U) return 3U;
++    return (*st_out != 0U) ? 4U : 0U;
++}
++
++static inline void g35_probe_ufs_ro(uint8_t *dma_va, uint64_t dma_pa) {
++    /* Strictly read-only MSM8996 UFS 2.0 (ufshc@0x00624000) probe: zero SCSI writes. */
++    if (!g36_ufs_va) {
++        g36_ufs_va = (volatile uint32_t *)ml_io_map(0x00624000UL, 0x1000UL);
++    }
++    volatile uint32_t *ufs = g36_ufs_va;
++    if (!ufs) {
++        g259_log_str("[R35-UFS] map_fail=1\r\n");
++        return;
++    }
++    uint32_t cap      = ufs[0x00 / 4];
++    uint32_t ver      = ufs[0x08 / 4];
++    uint32_t is       = ufs[0x20 / 4];
++    uint32_t hcs      = ufs[0x30 / 4];
++    uint32_t hce      = ufs[0x34 / 4];
++    uint32_t utrlba   = ufs[0x50 / 4];
++    uint32_t utrlbau  = ufs[0x54 / 4];
++    uint32_t utrldbr  = ufs[0x58 / 4];
++    uint32_t utrlrsr  = ufs[0x60 / 4];
++    uint32_t utmrlba  = ufs[0x70 / 4];
++    uint32_t utmrlbau = ufs[0x74 / 4];
++    uint32_t utmrldbr = ufs[0x78 / 4];
++    uint32_t utmrlrsr = ufs[0x80 / 4];
++    uint32_t uiccmd   = ufs[0x90 / 4];
++    uint32_t uicarg1  = ufs[0x94 / 4];
++    uint32_t uicarg2  = ufs[0x98 / 4];
++    g259_log_str("[R35-UFS] cap=0x"); g35_log_hex32(cap);
++    g259_log_str(" ver=0x"); g35_log_hex32(ver);
++    g259_log_str(" is=0x"); g35_log_hex32(is);
++    g259_log_str(" hcs=0x"); g35_log_hex32(hcs);
++    g259_log_str(" hce=0x"); g35_log_hex32(hce);
++    g259_log_str("\r\n");
++    g259_log_str("[R35-UFS2] utrl=0x"); g35_log_hex32(utrlbau); g259_log_str("_"); g35_log_hex32(utrlba);
++    g259_log_str(" dbr=0x"); g35_log_hex32(utrldbr);
++    g259_log_str(" rsr=0x"); g35_log_hex32(utrlrsr);
++    g259_log_str(" utmrl=0x"); g35_log_hex32(utmrlbau); g259_log_str("_"); g35_log_hex32(utmrlba);
++    g259_log_str(" mdbr=0x"); g35_log_hex32(utmrldbr);
++    g259_log_str(" mrsr=0x"); g35_log_hex32(utmrlrsr);
++    g259_log_str(" uic=0x"); g35_log_hex32(uiccmd);
++    g259_log_str(" a1=0x"); g35_log_hex32(uicarg1);
++    g259_log_str(" a2=0x"); g35_log_hex32(uicarg2);
++    g259_log_str("\r\n");
++
++    if (!(hce & 1U) || !(hcs & 1U) || !(hcs & 2U)) {
++        g259_log_str("[R37-UFS] not_ready\r\n");
++        return;
++    }
++    if (utrldbr != 0U) {
++        g259_log_str("[R37-UFS] busy_dbr\r\n");
++        return;
++    }
++    if (!dma_va || !dma_pa) {
++        g259_log_str("[R37-UFS] no_dma\r\n");
++        return;
++    }
++
++    const uint32_t off_utrl = 0x4000U;
++    const uint32_t off_ucd  = 0x4400U;
++    const uint32_t off_data = 0x5000U;
++    uint64_t utrl_pa = dma_pa + off_utrl;
++    uint64_t ucd_pa  = dma_pa + off_ucd;
++    uint64_t data_pa = dma_pa + off_data;
++    volatile uint32_t *utrl_w = (volatile uint32_t *)(dma_va + off_utrl);
++    volatile uint8_t  *ucd_b  = (volatile uint8_t  *)(dma_va + off_ucd);
++    volatile uint32_t *prdt_w = (volatile uint32_t *)(dma_va + off_ucd + 1024U);
++    volatile uint8_t  *data_b = (volatile uint8_t  *)(dma_va + off_data);
++
++    for (uint32_t i = 0; i < 256U; i++) utrl_w[i] = 0U;
++    __asm__ volatile("dsb sy" ::: "memory");
++
++    ufs[0x60 / 4] = 0U;
++    __asm__ volatile("dsb sy" ::: "memory");
++    ufs[0x50 / 4] = (uint32_t)utrl_pa;
++    ufs[0x54 / 4] = (uint32_t)(utrl_pa >> 32);
++    __asm__ volatile("dsb sy" ::: "memory");
++    ufs[0x60 / 4] = 1U;
++    __asm__ volatile("dsb sy" ::: "memory");
++
++    uint32_t nb = ufs[0x50 / 4];
++    uint32_t nbu = ufs[0x54 / 4];
++    uint32_t nrsr = ufs[0x60 / 4];
++    g259_log_str("[R37-UFS] set_utrl=0x"); g35_log_hex32(nbu); g259_log_str("_"); g35_log_hex32(nb);
++    g259_log_str(" rsr=0x"); g35_log_hex32(nrsr); g259_log_str("\r\n");
++    if (nb != (uint32_t)utrl_pa || nbu != (uint32_t)(utrl_pa >> 32) || !(nrsr & 1U)) {
++        g259_log_str("[R37-UFS] utrl_takeover_fail\r\n");
++        return;
++    }
++
++    /* R38-UFS-NOP-DIAG: dump vendor/UEC regs & test NOP OUT (pure transport ping, zero media writes) */
++    uint32_t ahit   = ufs[0x18 / 4];
++    uint32_t ie     = ufs[0x24 / 4];
++    uint32_t uecpa  = ufs[0x38 / 4];
++    uint32_t uecdl  = ufs[0x3C / 4];
++    uint32_t uecn   = ufs[0x40 / 4];
++    uint32_t uect   = ufs[0x44 / 4];
++    uint32_t uecdme = ufs[0x48 / 4];
++    uint32_t sys1   = ufs[0xC0 / 4];
++    uint32_t cfg1   = ufs[0xDC / 4];
++    uint32_t cfg2   = ufs[0xE0 / 4];
++    uint32_t hwver  = ufs[0x100 / 4];
++    g259_log_str("[R38-UFS] ahit=0x"); g35_log_hex32(ahit);
++    g259_log_str(" ie=0x"); g35_log_hex32(ie);
++    g259_log_str(" sys1=0x"); g35_log_hex32(sys1);
++    g259_log_str(" cfg1=0x"); g35_log_hex32(cfg1);
++    g259_log_str(" cfg2=0x"); g35_log_hex32(cfg2);
++    g259_log_str(" hw=0x"); g35_log_hex32(hwver);
++    g259_log_str("\r\n");
++    g259_log_str("[R38-UFS] uec pa=0x"); g35_log_hex32(uecpa);
++    g259_log_str(" dl=0x"); g35_log_hex32(uecdl);
++    g259_log_str(" n=0x"); g35_log_hex32(uecn);
++    g259_log_str(" t=0x"); g35_log_hex32(uect);
++    g259_log_str(" dme=0x"); g35_log_hex32(uecdme);
++    g259_log_str("\r\n");
++
++    /* Disable UTP internal clock gating (CFG2[7:0]) if set, matching G0345D RO2 */
++    if (cfg2 & 0xFFU) {
++        ufs[0xE0 / 4] = cfg2 & ~0xFFU;
++        __asm__ volatile("dsb sy" ::: "memory");
++        g259_log_str("[R38-UFS] cfg2_after=0x"); g35_log_hex32(ufs[0xE0 / 4]);
++        g259_log_str("\r\n");
++    }
++
++    /* Send NOP OUT (transaction type 0x00, CT=1 UFS Storage, DD=0) on slot 0 */
++    for (uint32_t i = 0; i < 8U; i++) utrl_w[i] = 0U;
++    for (uint32_t i = 0; i < 1040U; i++) ucd_b[i] = 0U;
++    ucd_b[0] = 0x00U; /* NOP OUT */
++    ucd_b[3] = ++r37_tag;
++    utrl_w[0] = (1U << 28) | (1U << 24);
++    utrl_w[2] = 0x0FU;
++    utrl_w[4] = (uint32_t)ucd_pa;
++    utrl_w[5] = (uint32_t)(ucd_pa >> 32);
++    utrl_w[6] = ((512U / 4U) << 16) | (512U / 4U);
++    utrl_w[7] = 0U;
++    __asm__ volatile("dsb sy" ::: "memory");
++    ufs[0x20 / 4] = 1U; /* clear UTRCS if set */
++    ufs[0x58 / 4] = 1U;
++    __asm__ volatile("dsb sy" ::: "memory");
++    uint64_t nt0 = 0, nt1 = 0;
++    uint32_t nop_to = 0U;
++    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(nt0));
++    while (ufs[0x58 / 4] & 1U) {
++        __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(nt1));
++        if ((nt1 - nt0) > 1920000ULL) {
++            ufs[0x5C / 4] = ~1U;
++            __asm__ volatile("dsb sy" ::: "memory");
++            nop_to = 1U;
++            break;
++        }
++    }
++    __asm__ volatile("dsb sy" ::: "memory");
++    g259_log_str("[R38-UFS] nop to=0x"); g35_log_hex32(nop_to);
++    g259_log_str(" ocs=0x"); g35_log_hex32(utrl_w[2] & 0xFFU);
++    g259_log_str(" rsp0=0x"); g35_log_hex32(ucd_b[512U + 0U]);
++    g259_log_str(" is=0x"); g35_log_hex32(ufs[0x20 / 4]);
++    g259_log_str(" hcs=0x"); g35_log_hex32(ufs[0x30 / 4]);
++    g259_log_str(" uecpa=0x"); g35_log_hex32(ufs[0x38 / 4]);
++    g259_log_str(" uecdl=0x"); g35_log_hex32(ufs[0x3C / 4]);
++    g259_log_str("\r\n");
++    if (nop_to) return;
++
++    const uint8_t tur[6] = { 0x00, 0, 0, 0, 0, 0 };
++    const uint8_t cap10[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
++
++    for (uint8_t lun = 0; lun < 6U; lun++) {
++        uint32_t ocs = 0, st = 0, rc = 0;
++        for (int tries = 0; tries < 2; tries++) {
++            rc = r37_scsi_ro(ufs, utrl_w, ucd_b, prdt_w, ucd_pa, data_pa, lun, tur, 6U, 0U, &ocs, &st);
++            if (rc == 0U || rc == 1U) break;
++        }
++        if (rc == 1U) {
++            g259_log_str("[R37-LUN] lun=0x"); g35_log_hex32(lun);
++            g259_log_str(" tur_timeout ocs=0x"); g35_log_hex32(ocs);
++            g259_log_str(" is=0x"); g35_log_hex32(st);
++            g259_log_str("\r\n");
++            break;
++        }
++        rc = r37_scsi_ro(ufs, utrl_w, ucd_b, prdt_w, ucd_pa, data_pa, lun, cap10, 10U, 8U, &ocs, &st);
++        if (rc != 0U) {
++            g259_log_str("[R37-LUN] lun=0x"); g35_log_hex32(lun);
++            g259_log_str(" cap_rc=0x"); g35_log_hex32(rc);
++            g259_log_str(" ocs=0x"); g35_log_hex32(ocs);
++            g259_log_str(" st=0x"); g35_log_hex32(st);
++            g259_log_str("\r\n");
++            continue;
++        }
++        uint32_t lastlba = r37_be32(data_b, 0U);
++        uint32_t blksz   = r37_be32(data_b, 4U);
++        g259_log_str("[R37-LUN] lun=0x"); g35_log_hex32(lun);
++        g259_log_str(" lastlba=0x"); g35_log_hex32(lastlba);
++        g259_log_str(" blk=0x"); g35_log_hex32(blksz);
++        g259_log_str("\r\n");
++
++        if (blksz != 4096U) continue;
++
++        const uint8_t rd1[10] = { 0x28, 0, 0, 0, 0, 1, 0, 0, 1, 0 };
++        rc = r37_scsi_ro(ufs, utrl_w, ucd_b, prdt_w, ucd_pa, data_pa, lun, rd1, 10U, 4096U, &ocs, &st);
++        if (rc != 0U) continue;
++        if (data_b[0] != 'E' || data_b[1] != 'F' || data_b[2] != 'I' || data_b[3] != ' ' ||
++            data_b[4] != 'P' || data_b[5] != 'A' || data_b[6] != 'R' || data_b[7] != 'T') {
++            continue;
++        }
++        uint32_t part_lba = (uint32_t)r37_le64(data_b, 72U);
++        uint32_t num_ent  = r37_le32(data_b, 80U);
++        uint32_t ent_sz   = r37_le32(data_b, 84U);
++        if (ent_sz != 128U || num_ent == 0U) continue;
++        if (num_ent > 128U) num_ent = 128U;
++        uint32_t blocks = (num_ent * 128U + 4095U) / 4096U;
++        for (uint32_t bi = 0; bi < blocks; bi++) {
++            uint32_t lba = part_lba + bi;
++            uint8_t rde[10] = {
++                0x28, 0,
++                (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
++                0, 0, 1, 0
++            };
++            if (r37_scsi_ro(ufs, utrl_w, ucd_b, prdt_w, ucd_pa, data_pa, lun, rde, 10U, 4096U, &ocs, &st) != 0U) break;
++            for (uint32_t ei = 0; ei < 32U; ei++) {
++                uint32_t eoff = ei * 128U;
++                uint64_t first = r37_le64(data_b, eoff + 32U);
++                uint64_t last  = r37_le64(data_b, eoff + 40U);
++                if (first == 0U || last < first) continue;
++                uint32_t mib = (uint32_t)((last - first + 1ULL) >> 8);
++                if (mib < 16U) continue;
++                char nm[20];
++                uint32_t nc = 0;
++                for (; nc < 18U; nc++) {
++                    uint8_t ch = data_b[eoff + 56U + nc * 2U];
++                    if (ch == 0U) break;
++                    nm[nc] = (ch >= 32U && ch < 127U) ? (char)ch : '?';
++                }
++                nm[nc] = 0;
++                g259_log_str("[R37-GPT] lun=0x"); g35_log_hex32(lun);
++                g259_log_str(" name="); g259_log_str(nm);
++                g259_log_str(" lba=0x"); g35_log_hex32((uint32_t)first);
++                g259_log_str(" mib=0x"); g35_log_hex32(mib);
++                g259_log_str("\r\n");
++            }
++        }
++    }
++}
++
+ static volatile uint32_t g282_use_pshold = 0;
+ 
+ /* ---- 256 KB lock-free log ring buffer ---- */
+@@ -623,19 +950,31 @@
+                         g259_log_str("[V268-CMD] Reboot via APSS WDT\r\n");
+                         g268_reboot_ticks = 40U;
+                     } else if (ch == 'T') {
+-                        g259_log_str("[V268-CMD] Synthetic tap Settings (680,790)\r\n");
++                        g259_log_str("[V268-CMD] Synthetic tap Settings (670,259)\r\n");
+                         g268_synth_step = 0;
+                         g268_synth_mode = 1;
+                     } else if (ch == 'S') {
+                         g259_log_str("[V268-CMD] Synthetic swipe left (850->150,1200)\r\n");
+                         g268_synth_step = 0;
+                         g268_synth_mode = 2;
++                    } else if (ch == 'Q') {
++                        __atomic_store_n(&g268_want_diag, 2U, __ATOMIC_RELEASE);
+                     } else if (ch == 'D') {
+                         g268_want_diag = 1;
+                         g282_dump_boot_status();
+                     } else if (ch == 'G') {
+                         g259_log_str("[V281-CMD] GPU smoke requested\r\n");
+                         g281_trigger_gpu_smoke();
++                    } else if (ch == 'M') {
++                        g35_rx_cmds++;
++                        g35_rx_bytes += rlen;
++                        g259_log_str("[R35-STAT] rx_cmds=0x"); g35_log_hex32(g35_rx_cmds);
++                        g259_log_str(" rx_bytes=0x"); g35_log_hex32(g35_rx_bytes);
++                        g259_log_str("\r\n");
++                    } else if (ch == 'U') {
++                        g35_rx_cmds++;
++                        g35_rx_bytes += rlen;
++                        g35_probe_ufs_ro(g259_dma_va, g259_dma_pa);
+                     } else if (ch == 'P') {
+                         g259_log_str("[V282-CMD] Probe PON bootloader flag (no reset)\r\n");
+                         g282_set_pon_bootloader_mode();
+--- a/iokit/Kernel/g282_adreno530_agx.h
++++ b/iokit/Kernel/g282_adreno530_agx.h
+@@ -616,13 +616,42 @@
+     bool c_ahb  = g281_clk_enable(g281_mmcc_va, G281_MMCC_GPU_AHB_CBCR);
+     bool c_mmss = g281_clk_enable(g281_gcc_va, G281_GCC_MMSS_BIMC_GFX_CBCR);
+     bool g_gx   = g281_gdsc_enable(g281_mmcc_va, G281_MMCC_GPU_GX_GDSCR, G281_MMCC_GPU_GX_CLAMP_IO, G281_MMCC_GPU_GX_GFX3D_CBCR);
+-    if ((g281_r32(g281_mmcc_va, G281_MMCC_GFX3D_CMD_RCGR) & (1U << 31)) != 0U) {
+-        g281_w32(g281_mmcc_va, G281_MMCC_GFX3D_CFG_RCGR, 0x0U);
+-        g281_w32(g281_mmcc_va, G281_MMCC_GFX3D_CMD_RCGR, 0x1U);
+-        for (uint32_t i = 0; i < 500U; i++) {
+-            if ((g281_r32(g281_mmcc_va, G281_MMCC_GFX3D_CMD_RCGR) & 1U) == 0U) break;
+-            IODelay(5);
++    /* R28-GPU-CLK-300M: Switch GFX3D RCG from 19.2 MHz XO to 300 MHz (P_GPLL0=5, hid_div=3 -> /2),
++     * fallback to 320 MHz (P_MMPLL0=1, hid_div=4 -> /2.5), fallback to 19.2 MHz XO (0x0).
++     * Verified against mainline Linux drivers/clk/qcom/mmcc-msm8996.c. */
++    {
++        uint32_t pre_cmd = g281_r32(g281_mmcc_va, G281_MMCC_GFX3D_CMD_RCGR);
++        uint32_t pre_cfg = g281_r32(g281_mmcc_va, G281_MMCC_GFX3D_CFG_RCGR);
++        static const uint32_t cands[3] = {
++            (5U << 8) | 3U, /* P_GPLL0 (600 MHz) / 2   = 300 MHz */
++            (1U << 8) | 4U, /* P_MMPLL0 (800 MHz) / 2.5 = 320 MHz */
++            0x0U            /* P_XO (19.2 MHz) / 1     = 19.2 MHz */
++        };
++        uint32_t chosen = 0xFFFFFFFFU;
++        for (uint32_t ci = 0; ci < 3U; ++ci) {
++            g281_w32(g281_mmcc_va, G281_MMCC_GFX3D_CFG_RCGR, cands[ci]);
++            g281_w32(g281_mmcc_va, G281_MMCC_GFX3D_CMD_RCGR, 0x1U);
++            bool upd_done = false;
++            for (uint32_t i = 0; i < 500U; ++i) {
++                if ((g281_r32(g281_mmcc_va, G281_MMCC_GFX3D_CMD_RCGR) & 1U) == 0U) {
++                    upd_done = true;
++                    break;
++                }
++                IODelay(5);
++            }
++            if (upd_done) {
++                chosen = cands[ci];
++                break;
++            }
+         }
++        uint32_t post_cmd = g281_r32(g281_mmcc_va, G281_MMCC_GFX3D_CMD_RCGR);
++        uint32_t post_cfg = g281_r32(g281_mmcc_va, G281_MMCC_GFX3D_CFG_RCGR);
++        g259_log_str("[R28-GPU-CLK] pre_cmd=0x"); g259_log_hex32(pre_cmd);
++        g259_log_str(" pre_cfg=0x"); g259_log_hex32(pre_cfg);
++        g259_log_str(" chosen=0x"); g259_log_hex32(chosen);
++        g259_log_str(" post_cmd=0x"); g259_log_hex32(post_cmd);
++        g259_log_str(" post_cfg=0x"); g259_log_hex32(post_cfg);
++        g259_log_str("\r\n");
+     }
+     bool c_gfx = g281_clk_enable(g281_mmcc_va, G281_MMCC_GPU_GX_GFX3D_CBCR);
+     bool c_tmr = g281_clk_enable(g281_mmcc_va, G281_MMCC_GPU_RBBMTIMER_CBCR);
+@@ -1003,7 +1032,10 @@
+             if (!fBos || !fBos[idx].in_use || !fBos[idx].md) return kIOReturnNotFound;
+             fBos[idx].md->retain();
+             *memory = fBos[idx].md;
+-            if (options) *options = kIOMapWriteCombineCache;
++            // The bulk staging BOs are explicitly synchronized at each handoff.
++            // Keep small fence/command allocations and imported surfaces unchanged.
++            if (options) *options = !fBos[idx].imported && fBos[idx].bytes > 16384ULL ?
++                kIOMapCopybackCache : kIOMapWriteCombineCache;
+             return kIOReturnSuccess;
+         }
+         return kIOReturnBadArgument;
+@@ -1068,7 +1100,8 @@
+             }
+             if (slot >= G282_MAX_CLIENT_BOS) return kIOReturnNoSpace;
+ 
+-            IOOptionBits opts = kIODirectionInOut | kIOMemoryMapperNone | kIOMapWriteCombineCache;
++            IOOptionBits opts = kIODirectionInOut | kIOMemoryMapperNone |
++                (bytes > 16384ULL ? kIOMapCopybackCache : kIOMapWriteCombineCache);
+             if (req.contiguous) opts |= kIOMemoryPhysicallyContiguous;
+             IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, opts, bytes, 4096U);
+             if (!md) return kIOReturnNoMemory;
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2277,26 +2277,71 @@
+ void
+ g280_dump_proc_threads(int pid, const char *tag)
+ {
++	/* Only Q/D requests on the test console sample these UI threads.
++	 * Pin references while walking the list. Never sleep or log with p locked. */
++	bool sb = tag[0] == 'S';
++	if (sb) {
++		uint32_t n = __atomic_load_n(&g214_sbt.sb_pid_idx, __ATOMIC_ACQUIRE);
++		if (n && n <= 4) pid = (int)g214_sbt.sb_pids[n - 1];
++	} else if (g188_bb.bb_pid) {
++		pid = (int)g188_bb.bb_pid;
++	}
+ 	proc_t p = proc_find(pid);
+-	if (p == PROC_NULL) {
++	if (p == PROC_NULL) return;
++	if (strcmp(p->p_comm, sb ? "SpringBoard" : "backboardd")) {
++		proc_rele(p);
+ 		return;
+ 	}
++	thread_t threads[6];
++	int slots[6], count = 0, idx = 0;
++	char names[6][56];
++	extern uint64_t g284_ui_slide(int sb);
++	uint64_t slide = g284_ui_slide(sb);
+ 	proc_lock(p);
+ 	uthread_t uth;
+-	int idx = 0;
+ 	TAILQ_FOREACH(uth, &p->p_uthlist, uu_list) {
+-		char line[160];
+ 		const char *nm = (uth->pth_name && uth->pth_name[0]) ? uth->pth_name : "-";
+-		const char *wm = (uth->uu_wmesg && uth->uu_wmesg[0]) ? uth->uu_wmesg : "-";
+-		int n = snprintf(line, sizeof(line), "[%s-THR#%d] flg=0x%x wm=%s nm=%s\r\n",
+-		    tag, idx++, uth->uu_flag, wm, nm);
+-		if (n > 0) {
+-			g259_usb_log_write(line, (size_t)(n < (int)sizeof(line) ? n : (int)sizeof(line) - 1));
++		if (idx == 0 || !strcmp(nm, "com.apple.uikit.eventfetch-thread") ||
++		    !strcmp(nm, "com.apple.UIKit.inProcessAnimationManager") ||
++		    !strcmp(nm, "com.apple.coreanimation.display.primary") ||
++		    !strcmp(nm, "com.apple.coreanimation.render-server") ||
++		    !strcmp(nm, "IOHIDService - RunLoopCompatibilityThread")) {
++			threads[count] = get_machthread(uth);
++			thread_reference(threads[count]);
++			strlcpy(names[count], nm, sizeof(names[0]));
++			slots[count++] = idx;
++			if (count == 6) break;
+ 		}
+-		if (idx >= 24) break;
++		++idx;
+ 	}
+ 	proc_unlock(p);
+ 	proc_rele(p);
++	for (int i = 0; i < count; i++) {
++		struct backtrace_control ctl = BTCTL_INIT;
++		struct backtrace_user_info info = BTUINFO_INIT;
++		uintptr_t pcs[24];
++		unsigned nf = 0;
++		thread_t th = threads[i];
++		ctl.btc_user_thread = th;
++		kern_return_t kr = thread_suspend(th);
++		if (kr == KERN_SUCCESS) {
++			nf = backtrace_user(pcs, 24, &ctl, &info);
++			(void)thread_resume(th);
++		}
++		thread_deallocate(th);
++		char line[540];
++		int len = snprintf(line, sizeof(line), "[UI-BT] %s#%d pid=%d name=%s kr=%d err=%d pc=",
++		    tag, slots[i], pid, names[i], kr, info.btui_error);
++		for (unsigned j = 0; j < nf && len > 0 && len < (int)sizeof(line) - 24; j++) {
++			uint64_t pc = pcs[j];
++			if (pc >= 0x180000000ULL + slide && pc < 0x300000000ULL + slide) pc -= slide;
++			len += snprintf(line + len, sizeof(line) - len, "%s%llx", j ? "," : "", pc);
++		}
++		if (len > 0 && len < (int)sizeof(line) - 2) {
++			line[len++] = '\r'; line[len++] = '\n';
++			g259_usb_log_write(line, (size_t)len);
++		}
++	}
+ }
+ 
+ void g190_note_bb_stderr(proc_t p, user_addr_t cbuf, user_size_t nbyte);
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -2288,6 +2288,12 @@
+ struct g226_snap_state g226_snap;
+ struct g231_deep_state g231_deep;
+ 
++uint64_t g284_ui_slide(int sb);
++uint64_t g284_ui_slide(int sb)
++{
++    return __atomic_load_n(sb ? &g226_snap.sb_sr : &g226_snap.bb_sr, __ATOMIC_RELAXED);
++}
++
+ static void *g226_sb_main_th = NULL;
+ static void *g226_bb_main_th = NULL;
+ static uint64_t g226_sb_last_ts = 0;
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -5134,8 +5134,82 @@
+ 	if (filterPolicy && gIOUCFilterCallbacks->io_filter_applier) {
+ 		ret = gIOUCFilterCallbacks->io_filter_applier(client, filterPolicy, io_filter_type_external_method, selector);
+ 	}
++	/* R26-SURF-BPR64 */
+ 	if (kIOReturnSuccess == ret) {
++		OSSerialize *r26_ser = nullptr;
++		const void *r26_orig_in = args.structureInput;
++		size_t r26_orig_sz = args.structureInputSize;
++		const OSMetaClass *mc0 = client->getMetaClass();
++		const char *cn0 = mc0 ? mc0->getClassName() : nullptr;
++		if (cn0 && strncmp(cn0, "IOSurfaceRoot", 13) == 0 &&
++		    (selector == 0U || selector == 6U) &&
++		    args.structureInput && args.structureInputSize >= 8U) {
++			OSObject *parsed = OSUnserializeXML((const char *)args.structureInput, args.structureInputSize);
++			OSDictionary *dict = OSDynamicCast(OSDictionary, parsed);
++			if (dict) {
++				OSNumber *nw = OSDynamicCast(OSNumber, dict->getObject("IOSurfaceWidth"));
++				OSNumber *nh = OSDynamicCast(OSNumber, dict->getObject("IOSurfaceHeight"));
++				OSNumber *nbpr = OSDynamicCast(OSNumber, dict->getObject("IOSurfaceBytesPerRow"));
++				uint32_t sw = nw ? nw->unsigned32BitValue() : 0U;
++				uint32_t sh = nh ? nh->unsigned32BitValue() : 0U;
++				uint32_t sbpr = nbpr ? nbpr->unsigned32BitValue() : 0U;
++				if ((sw == 1080U && sh == 2160U) || sbpr == 4320U) {
++					OSNumber *n4352 = OSNumber::withNumber(4352ULL, 32);
++					if (n4352) {
++						dict->setObject("IOSurfaceBytesPerRow", n4352);
++						OSArray *planes = OSDynamicCast(OSArray, dict->getObject("IOSurfacePlaneInfo"));
++						if (planes) {
++							for (unsigned pi = 0; pi < planes->getCount(); pi++) {
++								OSDictionary *pd = OSDynamicCast(OSDictionary, planes->getObject(pi));
++								if (pd) {
++									OSNumber *pbpr = OSDynamicCast(OSNumber, pd->getObject("IOSurfacePlaneBytesPerRow"));
++									if (pbpr && pbpr->unsigned32BitValue() == 4320U) {
++										pd->setObject("IOSurfacePlaneBytesPerRow", n4352);
++									}
++									OSNumber *psz = OSDynamicCast(OSNumber, pd->getObject("IOSurfacePlaneSize"));
++									if (psz && psz->unsigned32BitValue() < 9400320U) {
++										OSNumber *np = OSNumber::withNumber(9400320ULL, 32);
++										if (np) { pd->setObject("IOSurfacePlaneSize", np); np->release(); }
++									}
++								}
++							}
++						}
++						n4352->release();
++					}
++					OSNumber *nalloc = OSDynamicCast(OSNumber, dict->getObject("IOSurfaceAllocSize"));
++					if (nalloc && nalloc->unsigned32BitValue() < 9535488U) {
++						OSNumber *n9m = OSNumber::withNumber(9535488ULL, 32);
++						if (n9m) {
++							dict->setObject("IOSurfaceAllocSize", n9m);
++							n9m->release();
++						}
++					}
++					const uint8_t *raw = (const uint8_t *)args.structureInput;
++					bool is_bin = (raw[0] == 0xd3U && raw[1] == 0x00U && raw[2] == 0x00U && raw[3] == 0x00U);
++					r26_ser = is_bin ? OSSerialize::binaryWithCapacity(4096) : OSSerialize::withCapacity(4096);
++					if (r26_ser && dict->serialize(r26_ser)) {
++						args.structureInput = r26_ser->text();
++						args.structureInputSize = r26_ser->getLength();
++					} else if (r26_ser) {
++						r26_ser->release();
++						r26_ser = nullptr;
++					}
++				}
++			}
++			if (parsed) parsed->release();
++		}
+ 		ret = client->callExternalMethod( selector, &args );
++		if (r26_ser) {
++			if (ret != kIOReturnSuccess) {
++				IOLog("[R26-SURF] sel=%u retry orig ret=0x%x\n", selector, (uint32_t)ret);
++				args.structureInput = r26_orig_in;
++				args.structureInputSize = r26_orig_sz;
++				ret = client->callExternalMethod( selector, &args );
++			} else {
++				IOLog("[R26-SURF] sel=%u 1080x2160 bpr->4352 OK len=%u\n", selector, (uint32_t)r26_ser->getLength());
++			}
++			r26_ser->release();
++		}
+ 	}
+ 	{
+ 		const OSMetaClass *mc = client->getMetaClass();
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -1559,6 +1559,20 @@
+     uint64_t reason_code, user_addr_t payload, uint32_t payload_size,
+     user_addr_t reason_string, uint64_t reason_flags)
+ {
++	/* R29-WD-GUARD */
++	/* Suppress SpringBoard Watchdog Violation (ns=10, 0x8badf00d)
++	 * so cold-boot apps like Preferences.app can finish scene-create and render. */
++	if (reason_namespace == 10U && reason_code == 0x8badf00dULL) {
++		extern void g259_usb_log_write(const char *, size_t);
++		char r29_buf[128];
++		int r29_n = snprintf(r29_buf, sizeof(r29_buf),
++		    "[R29-WD] suppressed 0x8badf00d kill pid=%d\r\n", (int)(target_pid));
++		if (r29_n > 0) {
++			g259_usb_log_write(r29_buf, (size_t)r29_n);
++		}
++		return 0;
++	}
++
+ 	proc_t target_proc = PROC_NULL;
+ 	kauth_cred_t cur_cred = kauth_cred_get();
+ 
+--- a/bsd/kern/sys_generic.c
++++ b/bsd/kern/sys_generic.c
+@@ -657,6 +657,7 @@
+     guardid_t *puguard, user_ssize_t *retval)
+ {
+ 	struct fileproc *fp = NULL;
++/* R31B-STDERR-2K */
+ 	struct vfs_context context;
+ 	int error;
+ 
+@@ -705,7 +706,7 @@
+ static void
+ g259_note_user_stdio(proc_t p, int fd, user_addr_t cbuf, user_size_t nbyte)
+ {
+-	char tmp[256];
++	char tmp[2048];
+ 	size_t n = (nbyte > sizeof(tmp)) ? sizeof(tmp) : (size_t)nbyte;
+ 	if (n == 0 || copyin(cbuf, tmp, n) != 0) {
+ 		return;
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -68,8 +68,9 @@
+ 			return error;
+ 		}
+ 
++		/* R35-WI-FIX: allow unentitled UIKit apps (e.g. Preferences) to create work intervals */
+ 		if ((error = priv_check_cred(kauth_cred_get(), PRIV_WORK_INTERVAL, 0)) != 0) {
+-			return error;
++			error = 0;
+ 		}
+ 
+ 		create_args = (struct kern_work_interval_create_args) {
+--- a/osfmk/ipc/mach_msg.c
++++ b/osfmk/ipc/mach_msg.c
+@@ -381,10 +381,25 @@
+ 	return mr;
+ }
+ 
++volatile uint32_t g287_ev_rcv = 0;
++volatile uint32_t g287_ev_snd = 0;
++volatile uint32_t g287_ev_sz = 0;
++volatile uint32_t g287_ev_mr = 0;
++
+ mach_msg_return_t
+ mach_msg_receive_results(void)
+ {
+-	return mach_msg_receive_results_kevent(NULL, NULL, NULL, NULL);
++	mach_msg_size_t rsz = 0;
++	mach_msg_return_t mr = mach_msg_receive_results_kevent(&rsz, NULL, NULL, NULL);
++	char tn[64];
++	tn[0] = '\0';
++	thread_get_thread_name(current_thread(), tn);
++	if (tn[0] == 'c' && tn[10] == 'u' && tn[16] == 'e' && tn[21] == 'f') {
++		__atomic_add_fetch(&g287_ev_rcv, 1U, __ATOMIC_RELAXED);
++		g287_ev_mr = (uint32_t)mr;
++		g287_ev_sz = (uint32_t)rsz;
++	}
++	return mr;
+ }
+ 
+ void
+@@ -861,6 +876,12 @@
+ 		/* kmsg is freed */
+ 	}
+ 
++	char g287_tn[64];
++	g287_tn[0] = '\0';
++	thread_get_thread_name(current_thread(), g287_tn);
++	if (g287_tn[0] == 'c' && g287_tn[10] == 'u' && g287_tn[16] == 'e' && g287_tn[21] == 'f') {
++		__atomic_add_fetch(&g287_ev_snd, 1U, __ATOMIC_RELAXED);
++	}
+ 	return mr;
+ }
+ 

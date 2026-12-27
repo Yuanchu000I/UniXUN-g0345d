@@ -6,7 +6,29 @@
 20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
 尚未完成完整图形界面启动。
 
-## 最新实机里程碑：2026-12-23（V284：`Preferences.app` 完整进前台渲染、Adreno 530v3 锁 60 FPS 零拷贝与 MDP5 `BGRA8888` 硬件双缓冲）
+## 最新实机里程碑：2026-12-26（R35–R51：只读 UFS 2.0 `276.8 MB/s`、SPMI PMIC 真硬件背光/按键/电池、双卷 APFS 原厂 `powerd`/`Calculator`/`Settings` 与 Kryo `CpuFreq` 调频）
+
+G0345D 纯易失性内存引导（`flash: false`、XNU UFS 强制只读 `wr=0`、零 PMIC 写电压、零 GPT/分区修改）现已基于 XNU `8796.121.2` + **16 个原版 `20F66` donor kext 预链接**（新增 `apfs.kext`、`AppleEffaceableStorage`、`AppleFSCompressionTypeZlib`）打通原生存储、PMIC、实时双卷 APFS 用户态与 Kryo 调频：
+
+- **Kryo `CpuFreq` 无毛刺调频与动态调度器（`R51`，官方 Order 7 `power.md`）**：
+  - 只读探针实测 QFPROM `speed_bin=0`、`PM8994 S11 = 905 mV`（仅只读 `OBSRVR`，**零 PMIC 写电压**）、Kryo0/1 BHS 直通（`1/1`）、三颗 PLL 锁定 HW-FSM 模式及 `21/21` 路有效 TSENS v2 温度传感器（`38–41 °C`）。
+  - 关中断 300 MHz AUX 停靠无毛刺切频（含 `CBF_PLL_TEST_LO BIT(16)` 与 500 µs `MODE[31]` 锁相回滚），在 `/sbin/launchd` 启动前（`t=0s`）将 `APC0` **`883 → 1228.8 MHz (+39.1%)`**、`CBF` **`960 → 1190.4 MHz (+24.0%)`**、`APC1` **`1017 → 1248.0 MHz (+22.6%)`**；接入触控/帧更新动态调度器（`652.8 ↔ 1228.8 MHz`，实机 **`16/16`** 次切频零失败，最高 `38.6 °C`）。
+  - 实机提速（`R50 → R51`）：`powerd[6]` **`118.1s → 85.4s (-27.7%)`**、SpringBoard 首帧桌面 **`236.2s → 190.9s (-45.3s / -19.2%)`**、`Calculator[23]` 冷启 **`+22.3s → +12.7s (-43.0%)`**、UFS `seq512k QD8` **`261.6 → 276.8 MB/s`**。
+- **双 20F66 真实 APFS 卷实时用户态扩展（`R48`–`R50`）**：
+  - 无损在未加密 Android `userdata` 暂存 `/data/unixnu/{sysos,os}.apfs`（`2.54 + 5.24 GiB`），经纯只读 64-bit ext4-extent 解析器与内存合成 GPT 包装器走零拷贝 UFS DMA 暴露给原厂 `apfs.kext`，`AppleFSCompressionTypeZlib` 实时透明解压。
+  - 早期 `kernel_mount("apfs")` 在 `/sbin/launchd` 前将 `/mnt/sysos` 与 `/mnt/os` 挂入真 XNU `mountlist`（`sysos_rc=0 os_rc=0`），接入零意外守护进程只读 `mockfs` APFS 叠加层（零 `root-v283.cpg` 改动，`crc=274fe968` 不变）。
+  - 原厂 20F66 **`powerd[6]`** 零崩溃运行并点亮 iOS 状态栏 **绿色实时电量 + 充电闪电图标 ⚡**；实时从 `/mnt/os` APFS 拉起原生 **`Calculator[23]`**；**HID Home 键**（Consumer `0x40`）跨应用无缝切回桌面；**`Settings → Display & Brightness` → `< Settings` 返回 → `General`** 流畅交互（`TableIcon` 报错 `2 → 0`，`swaps=569`，`0` panic）。
+- **原生 SPMI PMIC Arbiter v2（`R47`，官方 Order 3/4/7）**：
+  - 硬白名单仅放行 `PMI8994 WLED SINK (3:0xD9)`，其余外设全部只读 `OBSRVR`。
+  - 真机打通 **PMI8994 WLED 硬件背光**（`CoreBrightness` `512 → 2048 hw=1`，写回读自检 `ok=1 errs=0`）、**四键物理按键 HID**（Power/Vol+/Vol-/Home 接入 `backboardd` `cli=1`）与 **真实电池/充电 `IOPMPowerSource`**。
+- **严格只读 UFS 2.0 驱动（`R39`/`R41`/`R45`/`R46`）与 Adreno 530v3 硬件双线性缩放（`R40`/`R45`）**：
+  - 修复 UFSHCI v1.1 `CT=0` 与 Kryo `CNTVCT_EL0` Erratum 1009；`DME_GET` 实测 HS-Gear 2 Rate B；8 线程 QD8 零拷贝峰值 **`276.8 MB/s`**（三层硬只读，0 错误、0 bounce）；纯 RAM APFS 端到端 `VFS_MOUNT` 回读通过。
+  - Adreno 530v3 硬件卸载双线性缩放（全屏渐变 `1,289.83 ms → 0.00 ms`，前 10 帧慢绘制提速 **`3.5×`**）；UEFI `TailTransport.h` 升级多洞 `XNZTAIL1`（11 项宿主机测试全通）。
+- **下一计划里程碑（`R52`）**：MSM8996 v3.1 四核 SMP 启核（`cpu0..cpu3`，PSCI `CPU_ON` + GICv3 SGI 0 IPI，统一 `PSET_SMP`）。
+
+详见 [R35–R51 里程碑摘要、驱动源码、ASan/UBSan 测试与补丁](diagnostics/ios16-20F66-r51/README.md)。
+
+## 既往里程碑：2026-12-23（V284：`Preferences.app` 完整进前台渲染、Adreno 530v3 锁 60 FPS 零拷贝与 MDP5 `BGRA8888` 硬件双缓冲）
 
 G0345D 纯易失性内存引导（`flash: false`，零分区写入）现已实现 **全屏 `1080×2160` iOS 16.5（`20F66`）`SpringBoard` 与 `Preferences.app`（「设置」）完整渲染**，达成 **锁定 60 FPS**、**100% Adreno 530v3 GPU 零拷贝**、**MDP5 硬件 `BGRA8888` 双缓冲直出** 与 **零崩溃**：
 

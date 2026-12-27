@@ -1,0 +1,56 @@
+--- a/DarwinBootPkg/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -1188,7 +1188,7 @@
+   if (Status == EFI_NOT_FOUND) {
+     CHAR16 *PackedPath = CatSPrint (NULL, L"%s.xztail", Request->KernelPath);
+     if (PackedPath == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Fail; }
+-    Status = ReadFile (Root, PackedPath, 33189960, &Image, &ImageSize);
++    Status = ReadFile (Root, PackedPath, 33210440, &Image, &ImageSize);
+     FreePool (PackedPath);
+     if (!EFI_ERROR (Status)) { Status = ExpandTail (&Image, &ImageSize); }
+   }
+--- a/DarwinBootPkg/DarwinBootPkg/Driver/TailTransport.h
++++ b/DarwinBootPkg/DarwinBootPkg/Driver/TailTransport.h
+@@ -3,17 +3,17 @@
+ ExpandTail (VOID **Image, UINTN *ImageSize)
+ {
+   STATIC CONST UINT8 Pin[32] = {
+-    0x82,0xf6,0xea,0x2b,0x8b,0xc1,0x7a,0xe5,0x2f,0x82,0xcb,0x23,0xea,0xf6,0x93,0x19,0x20,0x23,0x89,0x06,0xd6,0xd1,0xcc,0xd1,0x61,0x5f,0x35,0x4b,0xdb,0x3b,0x0d,0xa3};
++    0xa7,0x27,0xd5,0xd3,0x60,0xac,0x8a,0x3a,0x59,0xcc,0xd5,0x9b,0x1f,0x3f,0xce,0xb4,0x06,0x40,0x26,0xd2,0x7c,0xc3,0x92,0x49,0x44,0xfb,0x51,0x62,0x7a,0x7e,0x66,0x77};
+   CONST UINT8 *In = *Image;
+   UINTN Length = *ImageSize, Size, End = 0, Kept = 0, Read = 72, I;
+   UINTN Start[3], Gap[3];
+   UINT8 *Out, Digest[32];
+-  if (Length != 33189960 || CompareMem (In, "XNZTAIL1", 8) != 0 ||
++  if (Length != 33210440 || CompareMem (In, "XNZTAIL1", 8) != 0 ||
+       U32 (In + 12) != 3 || CompareMem (In + 16, Pin, 32) != 0) {
+     return EFI_COMPROMISED_DATA;
+   }
+   Size = U32 (In + 8);
+-  if (Size != 56315904 || Size > KERNEL_LIMIT) { return EFI_BAD_BUFFER_SIZE; }
++  if (Size != 56336384 || Size > KERNEL_LIMIT) { return EFI_BAD_BUFFER_SIZE; }
+   for (I = 0; I < 3; I++) {
+     Start[I] = U32 (In + 48 + I * 8);
+     Gap[I] = U32 (In + 52 + I * 8);
+--- a/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.dsc
++++ b/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.dsc
+@@ -20,7 +20,7 @@
+ 
+ [PcdsFixedAtBuild.common]
+   gMSM8996PkgTokenSpaceGuid.PcdG0345dPreserveInitrd|TRUE
+-  gMSM8996PkgTokenSpaceGuid.PcdG0345dInitrdCrc32|0x6c88cfde
++  gMSM8996PkgTokenSpaceGuid.PcdG0345dInitrdCrc32|0xb163d715
+   # DXE-only logger: allocate 128 reserved pages; no PEI HOB required.
+   gAdvLoggerPkgTokenSpaceGuid.PcdAdvancedLoggerBase|0
+   gAdvLoggerPkgTokenSpaceGuid.PcdAdvancedLoggerPages|128
+--- a/UniXNUPkg/Application/UniXNU/UsbRam.c
++++ b/UniXNUPkg/Application/UniXNU/UsbRam.c
+@@ -424,7 +424,7 @@
+   if (RamCommandEqual (mRx, Bytes, "oem xnu-boot")) {
+     if (mDownloading || mVerifyActive || !mVerifyDone || mDarwinProbeRan ||
+         mDarwinProbePending || mXnuPending || mXnuRan || mRxCount != 1 ||
+-        mLastBytes != 0x427a8000U || mLastCrc != 0xf5467790U ||
++        mLastBytes != 0x4294a000U || mLastCrc != 0x3ba37146U ||
+         mVerifyCrc != mLastCrc || mVerifyOffset != mLastBytes ||
+         CompareMem ((CONST VOID *)(UINTN)mRam, "N4KCPG1", 7) != 0)
+       return Respond ("FAILXNU input not ready");

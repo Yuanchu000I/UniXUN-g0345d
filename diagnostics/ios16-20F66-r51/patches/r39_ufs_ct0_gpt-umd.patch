@@ -1,0 +1,806 @@
+--- a/ios165_metal_abi.h
++++ b/ios165_metal_abi.h
+@@ -168,6 +168,11 @@
+ } NmAbiBoAllocReply;
+ 
+ typedef struct {
++    uint64_t address;
++    uint64_t bytes;
++} NmAbiBoImport;
++
++typedef struct {
+     uint64_t handle;
+     uint64_t iova;
+     uint32_t permissions;
+--- a/nm_quad.hpp
++++ b/nm_quad.hpp
+@@ -165,6 +165,27 @@
+     }
+     void clear(uint32_t c) const {
+         if (!valid()) return;
++        if (!alpha() && width<=2048) {
++            const uint32_t raw=swizzle(c,(uint32_t)format);
++            uint32_t fill_row[2048];
++            for (size_t x=0; x<width; ++x) fill_row[x]=raw;
++            for (size_t y=0; y<height; ++y) {
++                volatile uint32_t *p32 = (volatile uint32_t *)(data + y * pitch);
++                if ((((uintptr_t)p32) & 7U) == 0U) {
++                    const uint64_t r64 = (uint64_t)raw | ((uint64_t)raw << 32);
++                    volatile uint64_t *p64 = (volatile uint64_t *)p32;
++                    size_t i = 0, n64 = width >> 1;
++                    for (; i + 4 <= n64; i += 4) {
++                        p64[i] = r64; p64[i+1] = r64; p64[i+2] = r64; p64[i+3] = r64;
++                    }
++                    for (; i < n64; ++i) p64[i] = r64;
++                    if (width & 1U) p32[width - 1] = raw;
++                } else {
++                    for (size_t x=0; x<width; ++x) p32[x] = raw;
++                }
++            }
++            return;
++        }
+         for (size_t y=0; y<height; ++y)
+             for (size_t x=0; x<width; ++x)
+                 write(x,y,c);
+@@ -551,6 +572,286 @@
+     return true;
+ }
+ 
++// Exact scalar bilinear fallback for the 32-bit display resolve. Derive
++// horizontal weights once per column. Native channel order is safe through
++// both interpolations. Masked, tinted and effect draws use the general code.
++__attribute__((noinline)) static void load_row_scalar(uint32_t *dst_buf, const uint8_t *src_ptr, int width) {
++    if (width <= 0) return;
++    if ((((uintptr_t)src_ptr) & 3U) == 0U) {
++        int i = 0;
++        const volatile uint32_t *p32 = (const volatile uint32_t *)src_ptr;
++        if ((((uintptr_t)src_ptr) & 7U) != 0U) {
++            dst_buf[0] = p32[0];
++            i = 1;
++        }
++        const volatile uint64_t *p64 = (const volatile uint64_t *)(p32 + i);
++        int rem = width - i;
++        int n64 = rem >> 1;
++        int j = 0;
++        for (; j + 4 <= n64; j += 4) {
++            uint64_t v0 = p64[j], v1 = p64[j+1], v2 = p64[j+2], v3 = p64[j+3];
++            int o = i + (j << 1);
++            dst_buf[o] = (uint32_t)v0; dst_buf[o+1] = (uint32_t)(v0 >> 32);
++            dst_buf[o+2] = (uint32_t)v1; dst_buf[o+3] = (uint32_t)(v1 >> 32);
++            dst_buf[o+4] = (uint32_t)v2; dst_buf[o+5] = (uint32_t)(v2 >> 32);
++            dst_buf[o+6] = (uint32_t)v3; dst_buf[o+7] = (uint32_t)(v3 >> 32);
++        }
++        for (; j < n64; ++j) {
++            uint64_t v = p64[j];
++            int o = i + (j << 1);
++            dst_buf[o] = (uint32_t)v;
++            dst_buf[o+1] = (uint32_t)(v >> 32);
++        }
++        if (rem & 1) dst_buf[width - 1] = p32[width - 1];
++    } else {
++        for (int i = 0; i < width; ++i) {
++            const volatile uint8_t *b = src_ptr + (size_t)i * 4;
++            dst_buf[i] = (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
++        }
++    }
++}
++__attribute__((noinline)) static void store_row_scalar(uint8_t *dst_ptr, const uint32_t *src_buf, int width) {
++    if (width <= 0) return;
++    if ((((uintptr_t)dst_ptr) & 3U) == 0U) {
++        int i = 0;
++        volatile uint32_t *p32 = (volatile uint32_t *)dst_ptr;
++        if ((((uintptr_t)dst_ptr) & 7U) != 0U) {
++            p32[0] = src_buf[0];
++            i = 1;
++        }
++        volatile uint64_t *p64 = (volatile uint64_t *)(p32 + i);
++        int rem = width - i;
++        int n64 = rem >> 1;
++        int j = 0;
++        for (; j + 4 <= n64; j += 4) {
++            int o = i + (j << 1);
++            p64[j]   = (uint64_t)src_buf[o]   | ((uint64_t)src_buf[o+1] << 32);
++            p64[j+1] = (uint64_t)src_buf[o+2] | ((uint64_t)src_buf[o+3] << 32);
++            p64[j+2] = (uint64_t)src_buf[o+4] | ((uint64_t)src_buf[o+5] << 32);
++            p64[j+3] = (uint64_t)src_buf[o+6] | ((uint64_t)src_buf[o+7] << 32);
++        }
++        for (; j < n64; ++j) {
++            int o = i + (j << 1);
++            p64[j] = (uint64_t)src_buf[o] | ((uint64_t)src_buf[o+1] << 32);
++        }
++        if (rem & 1) p32[width - 1] = src_buf[width - 1];
++    } else {
++        for (int i = 0; i < width; ++i) {
++            volatile uint8_t *b = dst_ptr + (size_t)i * 4;
++            uint32_t v = src_buf[i];
++            b[0] = (uint8_t)(v & 0xffU);
++            b[1] = (uint8_t)((v >> 8) & 0xffU);
++            b[2] = (uint8_t)((v >> 16) & 0xffU);
++            b[3] = (uint8_t)((v >> 24) & 0xffU);
++        }
++    }
++}
++static inline bool linear_resolve(const Image &dst, const Image &src,
++                                  Bounds b, const Vertex &tl, float du, float dv,
++                                  bool blend, Result &r, bool track_changed = true) {
++    const int width=b.right-b.left, height=b.bottom-b.top;
++    if (width<32 || width>2048 || height<8 || dst.alpha() || src.alpha() ||
++        src.half_rgba() || !dst.valid() || !src.valid() || dst.data==src.data ||
++        b.left<0 || b.top<0 || (size_t)b.right>dst.width || (size_t)b.bottom>dst.height)
++        return false;
++    const bool exchange = (src.format==70 || src.format==71) != (dst.format==70 || dst.format==71);
++    auto coord=[](float v, size_t n) {
++        const float px=limit_texel(v-0.5f,n);
++        const uint32_t a=(uint32_t)px;
++        return (a<<9)|(uint32_t)((px-(float)a)*256.0f+0.5f);
++    };
++    uint32_t xmap[2048];
++    for (int i=0;i<width;++i)
++        xmap[i]=coord(tl.u+((b.left+i)*256+128-tl.x)*du,src.width);
++
++    if (!blend && src.width<=2048) {
++        // Cache two decoded source rows in stack (L1 cacheable) RAM to avoid
++        // repeated scalar reads from non-cacheable / write-combining IOSurface memory.
++        uint32_t row_buf[2][2048];
++        int cached_y[2]={-1,-1};
++        auto get_row=[&](int sy) -> const uint32_t* {
++            if (cached_y[0]==sy) return row_buf[0];
++            if (cached_y[1]==sy) return row_buf[1];
++            int slot=sy&1;
++            const uint8_t *sp=src.data+(size_t)sy*src.pitch;
++            const size_t nbytes=src.width*4;
++            memcpy(row_buf[slot],sp,nbytes);
++            cached_y[slot]=sy;
++            return row_buf[slot];
++        };
++        uint32_t out_row[2048];
++        uint32_t first_c=0, last_c=0;
++        const bool need_diff=track_changed;
++        uint32_t changed=0;
++        for (int y=b.top;y<b.bottom;++y) {
++            const unsigned yy=coord(tl.v+(y*256+128-tl.y)*dv,src.height);
++            const unsigned fy=yy&511;
++            const int sy=(int)(yy>>9);
++            const uint32_t *top=get_row(sy);
++            const uint32_t *bottom=fy?get_row(sy+1):top;
++            if (!fy) {
++                for (int i=0;i<width;++i) {
++                    const unsigned xx=xmap[i], fx=xx&511, sx=xx>>9;
++                    uint32_t a=top[sx];
++                    if (fx) a=interpolate(a,top[sx+1],fx);
++                    if (exchange) a=swizzle(a,70);
++                    out_row[i]=a;
++                }
++            } else {
++                const uint32_t inv_fy=256U-fy;
++                for (int i=0;i<width;++i) {
++                    const unsigned xx=xmap[i], fx=xx&511, sx=xx>>9;
++                    uint32_t t=top[sx], bt=bottom[sx];
++                    if (fx) {
++                        t=interpolate(t,top[sx+1],fx);
++                        bt=interpolate(bt,bottom[sx+1],fx);
++                    }
++                    const uint32_t mask=0x00ff00ffU;
++                    uint32_t rb=((t&mask)*inv_fy+(bt&mask)*fy+0x800080U)>>8;
++                    uint32_t ag=(((t>>8)&mask)*inv_fy+((bt>>8)&mask)*fy+0x800080U)>>8;
++                    uint32_t c=(rb&mask)|((ag&mask)<<8);
++                    if (exchange) c=swizzle(c,70);
++                    out_row[i]=c;
++                }
++            }
++            if (y==b.top) first_c=out_row[0];
++            if (y==b.bottom-1) last_c=out_row[width-1];
++            uint8_t *out=dst.data+y*dst.pitch+b.left*4;
++            if (need_diff) {
++                for (int i=0;i<width;++i) {
++                    uint32_t prev;
++                    __builtin_memcpy(&prev,out+4*i,4);
++                    changed+=prev!=out_row[i];
++                }
++            }
++            store_row_scalar(out,out_row,width);
++        }
++        r.written=(uint32_t)(width*height);
++        r.changed=need_diff?changed:r.written;
++        r.first=swizzle(first_c,(uint32_t)dst.format);
++        r.last=swizzle(last_c,(uint32_t)dst.format);
++        return true;
++    }
++
++    if (blend && src.width<=2048) {
++        // R18: 2-row L1 source cache + 1-row L1 destination cache for blended resolves
++        // (eliminates scalar uncached/WC IOSurface reads for flags=0x60005).
++        uint32_t row_buf[2][2048];
++        int cached_y[2]={-1,-1};
++        auto get_row=[&](int sy) -> const uint32_t* {
++            if (cached_y[0]==sy) return row_buf[0];
++            if (cached_y[1]==sy) return row_buf[1];
++            int slot=sy&1;
++            const uint8_t *sp=src.data+(size_t)sy*src.pitch;
++            load_row_scalar(row_buf[slot],sp,(int)src.width);
++            cached_y[slot]=sy;
++            return row_buf[slot];
++        };
++        uint32_t src_out[2048];
++        uint32_t dst_row[2048];
++        int first=0x7fffffff,last=-1;
++        uint32_t written=0, changed=0;
++        const size_t row_bytes=(size_t)width*4;
++        for (int y=b.top;y<b.bottom;++y) {
++            const unsigned yy=coord(tl.v+(y*256+128-tl.y)*dv,src.height);
++            const unsigned fy=yy&511;
++            const int sy=(int)(yy>>9);
++            const uint32_t *top=get_row(sy);
++            const uint32_t *bottom=fy?get_row(sy+1):top;
++            bool any_nz=false;
++            if (!fy) {
++                for (int i=0;i<width;++i) {
++                    const unsigned xx=xmap[i], fx=xx&511, sx=xx>>9;
++                    uint32_t c=top[sx];
++                    if (fx) c=interpolate(c,top[sx+1],fx);
++                    if (c>>24) {
++                        if (exchange) c=swizzle(c,70);
++                        any_nz=true;
++                    } else {
++                        c=0;
++                    }
++                    src_out[i]=c;
++                }
++            } else {
++                const uint32_t inv_fy=256U-fy;
++                for (int i=0;i<width;++i) {
++                    const unsigned xx=xmap[i], fx=xx&511, sx=xx>>9;
++                    uint32_t t=top[sx], bt=bottom[sx];
++                    if (fx) {
++                        t=interpolate(t,top[sx+1],fx);
++                        bt=interpolate(bt,bottom[sx+1],fx);
++                    }
++                    const uint32_t mask=0x00ff00ffU;
++                    uint32_t rb=((t&mask)*inv_fy+(bt&mask)*fy+0x800080U)>>8;
++                    uint32_t ag=(((t>>8)&mask)*inv_fy+((bt>>8)&mask)*fy+0x800080U)>>8;
++                    uint32_t c=(rb&mask)|((ag&mask)<<8);
++                    if (c>>24) {
++                        if (exchange) c=swizzle(c,70);
++                        any_nz=true;
++                    } else {
++                        c=0;
++                    }
++                    src_out[i]=c;
++                }
++            }
++            if (!any_nz) continue;
++            uint8_t *out=dst.data+(size_t)y*dst.pitch+(size_t)b.left*4;
++            load_row_scalar(dst_row,out,width);
++            const int row_base=(y-b.top)*width;
++            for (int i=0;i<width;++i) {
++                uint32_t c=src_out[i];
++                const uint32_t a=c>>24;
++                if (!a) continue;
++                const uint32_t prev=dst_row[i];
++                if (a!=255U) c=over(c,prev);
++                dst_row[i]=c;
++                ++written;
++                changed+=prev!=c;
++                const int pos=row_base+i;
++                if (pos<first) {first=pos;r.first=swizzle(c,(uint32_t)dst.format);}
++                if (pos>last) {last=pos;r.last=swizzle(c,(uint32_t)dst.format);}
++            }
++            store_row_scalar(out,dst_row,width);
++        }
++        r.written=written;
++        r.changed=changed;
++        return true;
++    }
++
++    int first=0x7fffffff,last=-1;
++    for (int y=b.top;y<b.bottom;++y) {
++        const unsigned yy=coord(tl.v+(y*256+128-tl.y)*dv,src.height);
++        const unsigned fy=yy&511;
++        const uint8_t *top=src.data+(yy>>9)*src.pitch;
++        const uint8_t *bottom=fy?top+src.pitch:top;
++        uint8_t *out=dst.data+y*dst.pitch+b.left*4;
++        for (int i=0;i<width;++i) {
++            const unsigned xx=xmap[i], fx=xx&511, off=(xx>>9)*4;
++            auto row=[&](const uint8_t *p) {
++                uint32_t a,z;
++                __builtin_memcpy(&a,p+off,4);
++                if (!fx) return a;
++                __builtin_memcpy(&z,p+off+4,4);
++                return interpolate(a,z,fx);
++            };
++            uint32_t c=row(top);
++            if (fy) c=interpolate(c,row(bottom),fy);
++            if (!(c>>24)) continue;
++            if (exchange) c=swizzle(c,70);
++            uint32_t prev;
++            __builtin_memcpy(&prev,out+4*i,4);
++            if ((c>>24)!=255U) c=over(c,prev);
++            __builtin_memcpy(out+4*i,&c,4);
++            ++r.written;
++            r.changed+=prev!=c;
++            const int pos=(y-b.top)*width+i;
++            if (pos<first) {first=pos;r.first=swizzle(c,(uint32_t)dst.format);}
++            if (pos>last) {last=pos;r.last=swizzle(c,(uint32_t)dst.format);}
++        }
++    }
++    return true;
++}
++
+ // Fast path for the full-screen solid/resolve and axis-aligned sprites.
+ // Check all six vertices, including which diagonal the two triangles share.
+ static inline bool rectangle(const Image &dst, const Vertex v[6], Bounds box,
+@@ -581,20 +882,52 @@
+     const float du=(p[1]->u-p[0]->u)/(float)(x1-x0);
+     const float dv=(p[2]->v-p[0]->v)/(float)(y1-y0);
+     uint32_t tint=p[0]->color, mask=color_mask(style.writeMask);
+-    if (!style.source && !style.matrix && (tint >> 24)==255 && mask==0xffffffffU && !dst.alpha()) {
+-        uint32_t raw=swizzle(tint,(uint32_t)dst.format);
+-        for (int y=box.top;y<box.bottom;++y) {
+-            uint8_t *row=dst.data+(size_t)y*dst.pitch;
+-            for (int x=box.left;x<box.right;++x) {
+-                uint32_t old;
+-                memcpy(&old,row+x*4,4);
+-                result.changed+=old!=raw;
+-                memcpy(row+x*4,&raw,4);
++    if (style.source && !style.matrix && style.filter==Filter::Linear &&
++        tint==0xffffffffU && mask==0xffffffffU &&
++        linear_resolve(dst,*style.source,box,*p[0],du,dv,style.blend,result,style.blend)) return true;
++    if (!style.source && !style.matrix && mask==0xffffffffU && !dst.alpha()) {
++        const uint32_t alpha=tint>>24;
++        const int width=box.right-box.left, height=box.bottom-box.top;
++        if (style.blend && !alpha) return true;
++        if ((!style.blend || alpha==255U) && width<=2048) {
++            // R18: write-only burst memcpy for opaque solid fills (flags=0x60004).
++            const uint32_t raw=swizzle(tint,(uint32_t)dst.format);
++            uint32_t fill_row[2048];
++            for (int i=0;i<width;++i) fill_row[i]=raw;
++            const size_t row_bytes=(size_t)width*4;
++            for (int y=box.top;y<box.bottom;++y)
++                store_row_scalar(dst.data+(size_t)y*dst.pitch+(size_t)box.left*4,fill_row,width);
++            result.written=(uint32_t)(width*height);
++            result.changed=result.written;
++            result.first=result.last=tint;
++            return true;
++        }
++        if (style.blend && alpha>0U && alpha<255U && width<=2048) {
++            // R18: L1-cached row blend for translucent solid fills (flags=0x60005 w1=0).
++            const uint32_t raw=swizzle(tint,(uint32_t)dst.format);
++            uint32_t dst_row[2048];
++            const size_t row_bytes=(size_t)width*4;
++            uint32_t changed=0;
++            uint32_t first_c=0, last_c=0;
++            for (int y=box.top;y<box.bottom;++y) {
++                uint8_t *out=dst.data+(size_t)y*dst.pitch+(size_t)box.left*4;
++                load_row_scalar(dst_row,out,width);
++                for (int i=0;i<width;++i) {
++                    const uint32_t prev=dst_row[i];
++                    const uint32_t c=over(raw,prev);
++                    dst_row[i]=c;
++                    changed+=prev!=c;
++                }
++                if (y==box.top) first_c=dst_row[0];
++                if (y==box.bottom-1) last_c=dst_row[width-1];
++                store_row_scalar(out,dst_row,width);
+             }
+-        }
+-        result.written=(box.right-box.left)*(box.bottom-box.top);
+-        result.first=result.last=tint;
+-        return true;
++            result.written=(uint32_t)(width*height);
++            result.changed=changed;
++            result.first=swizzle(first_c,(uint32_t)dst.format);
++            result.last=swizzle(last_c,(uint32_t)dst.format);
++            return true;
++        }
+     }
+     for (int y=box.top;y<box.bottom;++y) {
+         float ty=p[0]->v+(y*256+128-y0)*dv;
+--- a/nm_a530.hpp
++++ b/nm_a530.hpp
+@@ -47,11 +47,15 @@
+     uint32_t layer_bytes() const {
+         return (pitch*((height+31U)&~31U)+4095U)&~4095U;
+     }
+-    bool valid(bool texture) const {
++    uint32_t min_bytes() const {
++        return (pitch*height+4095U)&~4095U;
++    }
++    bool valid(bool texture, bool need_stamp=true) const {
+         if (!bo.valid() || width==0 || height==0 || width>4096 || height>4096 ||
+             pitch<width*4 || pitch>16384 || (pitch & (texture?255:63))) return false;
+-        uint32_t bytes=layer_bytes();
+-        return texture ? bytes<=bo.bytes && bytes<=0x3fff000U : bytes+StampBytes<=bo.bytes;
++        uint32_t bytes=(texture || need_stamp) ? layer_bytes() : min_bytes();
++        return texture ? bytes<=bo.bytes && bytes<=0x3fff000U
++                       : (need_stamp ? bytes+StampBytes<=bo.bytes : bytes<=bo.bytes);
+     }
+ };
+ struct Box { uint32_t x0, y0, x1, y1; };
+@@ -63,17 +67,24 @@
+     uint32_t stamp;
+     bool blend;
+     Plane src{};
+-    // Normalized UVs at the left, top, right, bottom of the viewport.
++    // Normalized UVs at the left, top, right, bottom of the drawn rect.
+     float u0=0, v0=0, u1=1, v1=1;
++    // Optional separate stamp VA for zero-copy direct IOSurface writes.
++    uint64_t stamp_va=0;
++    // NDC quad bounds (-1..1 covers full viewport).
++    float x0=-1.f, y0=-1.f, x1=1.f, y1=1.f;
+ 
+     bool textured() const { return src.bo.va!=0; }
+     bool exact_copy() const {
+         return textured() && src.width==dst.width && src.height==dst.height &&
+-               u0==0 && v0==0 && u1==1 && v1==1;
++               u0==0 && v0==0 && u1==1 && v1==1 &&
++               x0==-1.f && y0==-1.f && x1==1.f && y1==1.f;
+     }
+     bool valid() const {
+-        if (!control.valid() || control.bytes<ControlBytes || !dst.valid(false) ||
++        const bool direct = (stamp_va != 0ULL);
++        if (!control.valid() || control.bytes<ControlBytes || !dst.valid(false, !direct) ||
+             !control.disjoint(dst.bo) || !stamp ||
++            (direct && (stamp_va < 0x40100000ULL || stamp_va >= 0x80000000ULL || (stamp_va & 4095ULL))) ||
+             scissor.x0>=scissor.x1 || scissor.x1>dst.width ||
+             scissor.y0>=scissor.y1 || scissor.y1>dst.height) return false;
+         if (!textured()) return !(src.bo.bytes || src.width || src.height || src.pitch);
+@@ -165,7 +176,8 @@
+         cp(0x64,1); // ignore visibility stream
+         reg(0xe1b2,0,0,0,0,0); reg(0xe098,0); reg(0xe240,0,0,0); reg(0xe1c1,0);
+         // MRT0 is LINEAR, UNORM8, WZYX. RB pitches have units of 64 bytes.
+-        reg(0xe152,0x30,d.pitch>>6,d.layer_bytes()>>6,d.bo.va+StampBytes,0);
++        const uint64_t dst_va = j.stamp_va ? d.bo.va : (d.bo.va+StampBytes);
++        reg(0xe152,0x30,d.pitch>>6,(j.stamp_va ? d.min_bytes() : d.layer_bytes())>>6,dst_va,0);
+         reg(0xe5d3,0x30); reg(0xe243,0,0,0,0);
+         for (uint32_t i=1;i<8;++i) {
+             reg(0xe152+7*i,0,0,0,0,0); reg(0xe5d3+i,0); reg(0xe243+4*i,0,0,0,0);
+@@ -249,20 +261,21 @@
+         mark(10);
+         // Fence retirement alone cannot establish that RB stores reached
+         // memory. Require the timestamp written by CACHE_FLUSH_TS as well.
+-        cp(0x46,0x1d,j.dst.bo.va,0,0x11112222U); // PC_CCU_FLUSH_COLOR_TS
+-        cp(0x26);
+-        cp(0x46,0x1c,j.dst.bo.va+4,0,0x33334444U); // PC_CCU_FLUSH_DEPTH_TS
+-        cp(0x26);
+-        cp(0x46,0x04,j.dst.bo.va+64,0,j.stamp); // CACHE_FLUSH_TS
+-        cp(0x26);
+-        cp(0x46,0x1d,j.dst.bo.va+8,0,0x55556666U); // second flush after WFI
++        const uint64_t sva = j.stamp_va ? j.stamp_va : j.dst.bo.va;
++        cp(0x46,0x1d,sva,0,0x11112222U); // PC_CCU_FLUSH_COLOR_TS
++        cp(0x26);
++        cp(0x46,0x1c,sva+4,0,0x33334444U); // PC_CCU_FLUSH_DEPTH_TS
++        cp(0x26);
++        cp(0x46,0x04,sva+64,0,j.stamp); // CACHE_FLUSH_TS
++        cp(0x26);
++        cp(0x46,0x1d,sva+8,0,0x55556666U); // second flush after WFI
+         cp(0x26);
+         mark(11);
+         if (progress) {
+-            cp(0x3e,0x0428,j.dst.bo.va+132,0); // RBBM_PERFCTR_SP_0_LO (VS samples)
+-            cp(0x3e,0x042a,j.dst.bo.va+136,0); // RBBM_PERFCTR_SP_1_LO (FS samples)
+-            cp(0x3e,0x0440,j.dst.bo.va+140,0); // RBBM_PERFCTR_RB_0_LO (TOTAL_PASS)
+-            cp(0x3e,0x0442,j.dst.bo.va+144,0); // RBBM_PERFCTR_RB_1_LO (C_WRITE)
++            cp(0x3e,0x0428,sva+132,0); // RBBM_PERFCTR_SP_0_LO (VS samples)
++            cp(0x3e,0x042a,sva+136,0); // RBBM_PERFCTR_SP_1_LO (FS samples)
++            cp(0x3e,0x0440,sva+140,0); // RBBM_PERFCTR_RB_0_LO (TOTAL_PASS)
++            cp(0x3e,0x0442,sva+144,0); // RBBM_PERFCTR_RB_1_LO (C_WRITE)
+         }
+         mark(12);
+     }
+@@ -271,7 +284,7 @@
+ static inline uint32_t encode(volatile uint32_t *buf, size_t bytes, const Job &job, bool trace=false) {
+     if (!buf || bytes<ControlBytes || !job.valid()) return 0;
+     Writer stream{buf,MaxWords};
+-    if (trace) stream.progress=(uint32_t)job.dst.bo.va+128;
++    if (trace) stream.progress=(uint32_t)(job.stamp_va ? job.stamp_va : job.dst.bo.va)+128;
+     stream.mark(1);
+     stream.restore();
+     stream.mark(5);
+@@ -288,7 +301,7 @@
+     }
+     for (uint32_t i=0;i<4;++i) {
+         volatile uint32_t *v=buf+VertexOffset/4+4*i;
+-        v[0]=bits(i&1?1.f:-1.f); v[1]=bits(i&2?1.f:-1.f);
++        v[0]=bits(i&1?job.x1:job.x0); v[1]=bits(i&2?job.y1:job.y0);
+         v[2]=bits(tex?(i&1?job.u1:job.u0):0.f);
+         v[3]=bits(tex?(i&2?job.v1:job.v0):1.f);
+     }
+--- a/nm_a530_rect.inc
++++ b/nm_a530_rect.inc
+@@ -38,6 +38,70 @@
+         (blend && !tr.blend_ready) || (tex && blend && !scale && !tr.copy_over_ready) ||
+         (scale && !tr.scale_ready[blend])) return false;
+     uint32_t tint=nm::swizzle(tl.color,(uint32_t)dst.format);
++    // Try direct zero-copy GPU write into 64B-pitch page-aligned destination IOSurface!
++    if (!verify && !scale && w*h>4096U && (((uintptr_t)dst.data)&4095U)==0U) {
++        if ((dst.pitch & 63U) == 0U) {
++            a530::Buffer dst_bo = {};
++            a530::Plane full_dst = {{0x40100000ULL, dst.capacity}, (uint32_t)dst.width, (uint32_t)dst.height, (uint32_t)dst.pitch};
++            const uint32_t full_layer = full_dst.min_bytes();
++            const uint64_t dst_cap_pg = (dst.capacity + 4095ULL) & ~4095ULL;
++            if (dst_cap_pg >= full_layer && nm_gpu_import_bo(tr, (uint64_t)(uintptr_t)dst.data, dst_cap_pg, true, dst_bo)) {
++                a530::Job zjob = {tr.control.mapping, {dst_bo, (uint32_t)dst.width, (uint32_t)dst.height, (uint32_t)dst.pitch},
++                                  {(uint32_t)box.left, (uint32_t)box.top, (uint32_t)box.right, (uint32_t)box.bottom},
++                                  tint, 0, blend};
++                zjob.stamp_va = tr.target.mapping.va;
++                zjob.x0 = -1.f + 2.f * (float)box.left   / (float)dst.width;
++                zjob.x1 = -1.f + 2.f * (float)box.right  / (float)dst.width;
++                zjob.y0 = -1.f + 2.f * (float)box.top    / (float)dst.height;
++                zjob.y1 = -1.f + 2.f * (float)box.bottom / (float)dst.height;
++                bool src_ok = true;
++                if (tex) {
++                    const nm::Image &src = *style.source;
++                    a530::Buffer src_bo = {};
++                    a530::Plane full_src = {{0x40100000ULL, src.capacity}, (uint32_t)src.width, (uint32_t)src.height, (uint32_t)src.pitch};
++                    if ((((uintptr_t)src.data)&4095U)==0U && (src.pitch & 255U)==0U &&
++                        src.format==dst.format && tl.color==~0U && src.capacity >= full_src.layer_bytes() &&
++                        nm_gpu_import_bo(tr, (uint64_t)(uintptr_t)src.data, src.capacity, false, src_bo)) {
++                        zjob.src = {src_bo, (uint32_t)src.width, (uint32_t)src.height, (uint32_t)src.pitch};
++                        zjob.u0 = (float)sx / (float)src.width;
++                        zjob.u1 = (float)(sx + w) / (float)src.width;
++                        zjob.v0 = (float)sy / (float)src.height;
++                        zjob.v1 = (float)(sy + h) / (float)src.height;
++                    } else {
++                        zjob.src = {tr.source.mapping, w, h, pitch};
++                        const uint32_t slayer = zjob.src.layer_bytes();
++                        if (slayer <= tr.source.mapping.bytes) {
++                            for (uint32_t y=0; y<h; ++y)
++                                for (uint32_t x=0; x<w; ++x) {
++                                    const uint32_t sample = src.read(sx+x, sy+y);
++                                    tr.source.cpu[y*stride+x] = nm::swizzle(nm::modulate(sample, tl.color), (uint32_t)dst.format);
++                                }
++                            src_ok = nm_gpu_cache_sync(tr, tr.source, 0, slayer);
++                        } else {
++                            src_ok = false;
++                        }
++                    }
++                }
++                if (src_ok) {
++                    __asm__ volatile("dsb sy" ::: "memory");
++                    const uint32_t fence = nm_execute(tr, zjob, false);
++                    if (fence) {
++                        if (++tr.zc_hits <= 32U)
++                            nm_send_note(tr.connect, 0x47355a43U /* G5ZC */, (w<<16)|h, (uint32_t)dst.pitch, (uint32_t)(dst_bo.va >> 12), blend?1U:0U);
++                        result.written = (size_t)w * h;
++                        result.changed = (size_t)w * h;
++                        result.first = dst.read(box.left, box.top);
++                        result.last = dst.read(box.right - 1, box.bottom - 1);
++                        return true;
++                    }
++                }
++            } else if (++tr.zc_miss_other <= 8U) {
++                nm_send_note(tr.connect, 0x47355a4dU /* G5ZM */, 2U, (w<<16)|h, (uint32_t)dst.pitch, (uint32_t)dst.capacity);
++            }
++        } else if (++tr.zc_miss_pitch <= 12U) {
++            nm_send_note(tr.connect, 0x47355a4dU /* G5ZM */, 1U, (w<<16)|h, (uint32_t)dst.pitch, (uint32_t)dst.capacity);
++        }
++    }
+     a530::Job job={tr.control.mapping,{tr.target.mapping,w,h,pitch},{0,0,w,h},tint,0,blend};
+     if (tex) job.src={tr.source.mapping,w,h,pitch};
+     const uint32_t layer=job.dst.layer_bytes();
+@@ -63,7 +127,7 @@
+     }
+     auto pixels=nm_target(tr);
+     constexpr uint32_t guard=0x5ac35ac3;
+-    const bool check=verify || scale;
++    const bool check=verify || scale || w*h<=4096U;
+     if (check) {
+         for (uint32_t y=0;y<h;++y) for (uint32_t x=0;x<stride;++x) {
+             uint32_t i=y*stride+x;
+@@ -87,18 +151,12 @@
+         if (blend) {
+             for (uint32_t y=0;y<h;++y) {
+                 const uint8_t *srcRow=dst.data+(box.top+y)*dst.pitch+4*box.left;
+-                volatile uint32_t *dstRow=pixels+y*stride;
+-                for (uint32_t x=0;x<w;++x) {
+-                    uint32_t value;
+-                    memcpy(&value,srcRow+x*4,4);
+-                    dstRow[x]=value;
+-                }
++                nm::load_row_scalar((uint32_t *)(pixels+y*stride),srcRow,(int)w);
+             }
+         }
+     }
+     if ((tex && !nm_gpu_cache_sync(tr,tr.source,0,upload)) ||
+-        (check && !nm_gpu_cache_sync(tr,tr.target,a530::StampBytes,layer)) ||
+-        (!check && blend && !nm_gpu_cache_sync(tr,tr.target,a530::StampBytes,layer))) return false;
++        !nm_gpu_cache_sync(tr,tr.target,a530::StampBytes,layer)) return false;
+     const uint32_t fence=nm_execute(tr,job,scale);
+     if (!fence || !nm_gpu_cache_sync(tr,tr.target,a530::StampBytes,layer)) return false;
+     uint32_t bad=0;
+@@ -137,10 +195,8 @@
+         else tr.fill_ready=false;
+         return false;
+     }
+-    for (uint32_t y=0;y<h;++y) for (uint32_t x=0;x<w;++x) {
+-        const uint32_t value=pixels[y*stride+x];
+-        memcpy(dst.data+(box.top+y)*dst.pitch+4*(box.left+x),&value,4);
+-    }
++    for (uint32_t y=0;y<h;++y)
++        nm::store_row_scalar(dst.data+(box.top+y)*dst.pitch+4*box.left,(const uint32_t *)(pixels+y*stride),(int)w);
+     result=checked;
+     return true;
+ }
+--- a/nm_a530_compute.hpp
++++ b/nm_a530_compute.hpp
+@@ -34,7 +34,7 @@
+     ib.reg(0xe750,0); ib.reg(0xe751,0);
+     // A5XX_SSBO_1 packs the low 16 bits of the byte size in WIDTH[31:16],
+     // with the remaining bits in HEIGHT[15:0] of the next word.
+-    ib.cp(0x30,0xbc0000,1,0,srcBytes&65535,srcBytes>>16,dstBytes&65535,dstBytes>>16);
++    ib.cp(0x30,0xbc0000,1,0,srcBytes<<16,srcBytes>>16,dstBytes<<16,dstBytes>>16);
+     ib.cp(0x30,0xbc0000,2,0,source.va,0,dst+StampBytes,0);
+     ib.cp(0x26);
+     ib.cp(0x30,0x01340000,1,0,d.width,d.height,j.src.width,j.src.height,d.pitch/4,j.src.pitch/4,offset,j.blend,
+--- a/nm_a530_transport.inc
++++ b/nm_a530_transport.inc
+@@ -40,6 +40,56 @@
+     return false;
+ }
+ 
++
++static bool nm_gpu_import_bo(NmGpuTransport &tr, uint64_t cpu_addr, uint64_t raw_bytes,
++                             bool writable, a530::Buffer &out_buf) {
++    if (!tr.connect || !cpu_addr || !raw_bytes || (cpu_addr & 4095ULL)) return false;
++    const uint64_t bytes = (raw_bytes + 4095ULL) & ~4095ULL;
++    const uint32_t tick = ++tr.import_clock;
++    int empty_idx = -1, lru_idx = 0;
++    for (int i = 0; i < 32; ++i) {
++        NmGpuImportEntry &e = tr.imports[i];
++        if (e.handle && e.cpu_addr == cpu_addr && e.bytes == bytes) {
++            e.last_use = tick;
++            out_buf = {e.iova, e.bytes};
++            return out_buf.valid();
++        }
++        if (!e.handle && empty_idx < 0) empty_idx = i;
++        if (e.handle && tr.imports[lru_idx].handle && e.last_use < tr.imports[lru_idx].last_use)
++            lru_idx = i;
++    }
++    int slot = (empty_idx >= 0) ? empty_idx : lru_idx;
++    if (tr.imports[slot].handle) {
++        NmAbiBoFree fr = {tr.imports[slot].handle};
++        size_t n = 0;
++        IOConnectCallStructMethod(tr.connect, NATIVE_ADRENO_METHOD_BO_FREE, &fr, sizeof fr, nullptr, &n);
++        tr.imports[slot] = {};
++    }
++    NmAbiBoImport imp = {cpu_addr, bytes};
++    NmAbiBoAllocReply rep = {};
++    size_t n = sizeof rep;
++    kern_return_t kr = IOConnectCallStructMethod(tr.connect, NATIVE_ADRENO_METHOD_BO_IMPORT,
++                                                 &imp, sizeof imp, &rep, &n);
++    if (kr || n != sizeof rep || !rep.handle) return false;
++    NmAbiBoMap map = {rep.handle, 0,
++                      NATIVE_ADRENO_MAP_PERM_READ | (writable ? NATIVE_ADRENO_MAP_PERM_WRITE : 0U),
++                      0 /* non-cacheable WC coherent */, 2, 0};
++    NmAbiBoMapReply mapped = {};
++    n = sizeof mapped;
++    kr = IOConnectCallStructMethod(tr.connect, NATIVE_ADRENO_METHOD_BO_MAP,
++                                   &map, sizeof map, &mapped, &n);
++    a530::Buffer buf = {mapped.iova, bytes};
++    if (kr || n != sizeof mapped || !buf.valid()) {
++        NmAbiBoFree fr = {rep.handle};
++        n = 0;
++        IOConnectCallStructMethod(tr.connect, NATIVE_ADRENO_METHOD_BO_FREE, &fr, sizeof fr, nullptr, &n);
++        return false;
++    }
++    tr.imports[slot] = {cpu_addr, bytes, rep.handle, mapped.iova, tick};
++    out_buf = buf;
++    return true;
++}
++
+ static void nm_gpu_close(NmGpuTransport &tr) {
+     NmGpuBo *bos[]={&tr.source,&tr.target,&tr.control,&tr.sync_dst,&tr.sync_ib};
+     for (NmGpuBo *bo:bos) {
+@@ -228,6 +278,8 @@
+     if (!job.dst.valid(false)) return false;
+     const uint32_t layer=job.dst.layer_bytes();
+     volatile uint32_t *pixels=nm_target(tr);
++    // Retire dirty CPU lines before the GPU overwrites the copyback BO.
++    if (!nm_gpu_cache_sync(tr,tr.target,a530::StampBytes,layer)) return false;
+     uint32_t fence=nm_execute(tr,job);
+     if (!fence) return false;
+     if (!nm_gpu_cache_sync(tr,tr.target,a530::StampBytes,layer)) return false;
+--- a/NativeAdrenoMetalA530.mm
++++ b/NativeAdrenoMetalA530.mm
+@@ -59,12 +59,22 @@
+     uint32_t token;
+ };
+ 
++struct NmGpuImportEntry {
++    uint64_t cpu_addr;
++    uint64_t bytes;
++    uint64_t handle;
++    uint64_t iova;
++    uint32_t last_use;
++};
++
+ struct NmGpuTransport {
+     io_connect_t connect;
+     uint32_t chip_id;
+     uint64_t va_start, va_size, queue_id;
+     NmGpuBo sync_ib, sync_dst;
+     NmGpuBo control, target, source;
++    NmGpuImportEntry imports[32];
++    uint32_t import_clock, zc_hits, zc_miss_pitch, zc_miss_other;
+     uint32_t draw_serial, clear_count, draw_busy, pulse_busy;
+     bool hw_ready, fill_ready, copy_ready, blend_ready;
+     bool copy_over_ready;
+@@ -86,6 +96,16 @@
+     IOConnectCallStructMethod(conn, NATIVE_ADRENO_METHOD_NOTE, &note, sizeof(note), NULL, &outSz);
+ }
+ 
++extern "C" uint64_t mach_absolute_time(void);
++static uint32_t nm_slow_reports;
++static void nm_record_draw(io_connect_t conn,uint64_t start,unsigned shape,unsigned source,
++                           unsigned flags) {
++    const uint64_t elapsed=mach_absolute_time()-start;
++    if (elapsed<192000ULL || !conn) return;
++    const uint32_t n=__atomic_add_fetch(&nm_slow_reports,1U,__ATOMIC_RELAXED);
++    if (n<=140U || (n%120U)==0U)
++        nm_send_note(conn,0x55544d45U /* UTME */,shape,source,flags,(uint32_t)elapsed);
++}
+ #include "nm_a530_transport.inc"
+ #include "nm_a530_rect.inc"
+ 
+@@ -840,6 +860,7 @@
+ 
+ static void nm_render(NMA530RenderEncoder *e, NSUInteger type, NSUInteger count, NSUInteger start,
+                       NMA530Buffer *ib, NSUInteger indexSize, NSUInteger indexOffset) {
++    uint64_t draw_start=mach_absolute_time();
+     bool bound=e->_bound3;
+     e->_bound3=false;
+     ++e->_drawCount;
+@@ -948,6 +969,10 @@
+             }
+         }
+     });
++    nm_record_draw(g_nm_last_conn,draw_start,nm_pair(dst->_width,dst->_height),
++        src?nm_pair(src->_width,src->_height):0,
++        ((uint32_t)count<<16)|((uint32_t)style.filter<<8)|(style.blend?1U:0U)|
++        (style.matrix?2U:0U)|(dst->_surface?4U:0U)|(src&&src->_surface?8U:0U));
+     if (style.matrix && g_nm_last_conn && g_nm_effect_log_count<8) {
+         ++g_nm_effect_log_count;
+         nm_send_note(g_nm_last_conn,0x514d5458U /* QMTX */,nm_pair(dst->_width,dst->_height),
+@@ -1223,7 +1248,7 @@
+     enc->_gpu = _device ? &_device->_tr : nullptr;
+     enc->_cb = self;
+     if (_device) _device->_rpCount++;
+-    if (g_nm_last_conn) nm_send_note(g_nm_last_conn, 0x52434530U /* 'RCE0' */, _device ? _device->_rpCount : 0U, 0U, 0U, 0U);
++    if (g_nm_last_conn && _device && _device->_rpCount <= 16U) nm_send_note(g_nm_last_conn, 0x52434530U /* 'RCE0' */, _device->_rpCount, 0U, 0U, 0U);
+     /* Handle MTLLoadActionClear (2) directly onto colorAttachments[0].texture if backed by IOSurface/CPU */
+     if (desc) {
+         typedef id (*MsgObj)(id, SEL);
+@@ -1248,9 +1273,11 @@
+                             nm_send_note(g_nm_last_conn, 0x434c5230U /* 'CLR0' */,
+                                          (uint32_t)t->_width, (uint32_t)t->_height, px, t->_surface ? 1U : 0U);
+                         }
++                        const uint64_t clear_start=mach_absolute_time();
+                         NmMapping target(t);
+                         if (!_device || !nm_gpu_clear(_device->_tr,target.image,px))
+                             target.image.clear(px);
++                        nm_record_draw(g_nm_last_conn,clear_start,nm_pair(t->_width,t->_height),0,0x8000U);
+                     }
+                 }
+             }
+@@ -1498,6 +1525,11 @@
+ - (BOOL)supportsTextureSampleCount:(NSUInteger)sc { return sc == 1 || sc == 4; }
+ - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(NSUInteger)fmt { (void)fmt; return 64; }
+ - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(NSUInteger)fmt { (void)fmt; return 64; }
++- (NSUInteger)minLinearTextureAlignmentForPixelFormat:(NSUInteger)fmt { (void)fmt; return 64U; } /* R25-ALIGN64 */
++- (NSUInteger)deviceLinearTextureAlignmentBytes { return 64U; } /* R25-ALIGN64 */
++- (NSUInteger)deviceLinearReadOnlyTextureAlignmentBytes { return 64U; } /* R25-ALIGN64 */
++- (NSUInteger)iosurfaceTextureAlignmentBytes { return 64U; } /* R25-ALIGN64 */
++- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 64U; } /* R25-ALIGN64 */
+ - (NSUInteger)maxColorAttachments { return 4; }
+ - (NSUInteger)gpuCoreCount { return 4; }
+ - (NSUInteger)tileWidth { return 32U; }
+--- a/build_bundle.py
++++ b/build_bundle.py
+@@ -30,6 +30,7 @@
+       - _dladdr
+       - _dlopen
+       - _free
++      - _mach_absolute_time
+       - _mach_task_self_
+       - _memcpy
+       - _memset
