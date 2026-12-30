@@ -1,0 +1,50 @@
+{
+  "milestone": "R53",
+  "date": "2026-12-30",
+  "target": "GREE G0345D (MSM8996 v3.1 / Adreno 530v3 / PM8994 rev 2.0 / PMI8996 rev 1.1)",
+  "os_profile": "ios-16.5-20F66",
+  "xnu_revision": "8796.121.2",
+  "boot_mode": "volatile RAM boot only (flash: false)",
+  "files": {
+    "drivers/g259_dwc3_serial.h": {
+      "bytes": 46345,
+      "sha256": "f9d942a043c6cb619bbba45d6d1af978105f1d20f04f4ce528c8990f174d51bb"
+    },
+    "drivers/g41_native_ufs8996.h": {
+      "bytes": 117625,
+      "sha256": "4836a083883fb6f7e10622fd9a2d5bb0cc64d406b9b2c6eb988e612b6733dab2"
+    },
+    "drivers/g49_vfs_overlay_core.h": {
+      "bytes": 11891,
+      "sha256": "f1603923f52a4c31387fe96971358fe4c1af5ea687cdf5e6d60096ff6b79f162"
+    },
+    "patches/r53_vs_r39-fw.patch": {
+      "bytes": 114701,
+      "sha256": "f47cd4cfaa1ed73e1d5ab80a8ff7e437756e6f49e43c164248c8e4bc65bc90db"
+    },
+    "patches/r53_vs_r39-kernel.patch": {
+      "bytes": 927296,
+      "sha256": "6ab2bf470a0ec56a33178308262c408642cceeec643789b8ae6dc61c8c41fe62"
+    },
+    "patches/r53_vs_r39-umd.patch": {
+      "bytes": 50536,
+      "sha256": "185c1c87f0500639d996746125ca3fdf8c77c15c4f6651a7484fa554807e49ca"
+    },
+    "tests/test_quads.cpp": {
+      "bytes": 21119,
+      "sha256": "4d9e457926b590a6a839cfc94bd436a362419527d1dd5fdf41e96ba28982edea"
+    },
+    "tests/test_vfs_overlay_r53.cpp": {
+      "bytes": 5685,
+      "sha256": "9b3b3e9e7406041a268c857df1c67c1b8c08049afdd1de0cb9d2cdf882c00bd7"
+    },
+    "umd/NativeAdrenoMetalA530.mm": {
+      "bytes": 78589,
+      "sha256": "61f16b079450ec42fbe462ab27013e2f54c0036b6d23af3dc00bd76227096c60"
+    },
+    "umd/nm_quad.hpp": {
+      "bytes": 54444,
+      "sha256": "88cb6a3bdcc11222f8c7f6cbd918fb3f1de73799c8a23414040ff3f1b5192490"
+    }
+  }
+}

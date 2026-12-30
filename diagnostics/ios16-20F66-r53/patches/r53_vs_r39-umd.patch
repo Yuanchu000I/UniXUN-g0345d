@@ -1,0 +1,1024 @@
+diff -ruN umd_a/NativeAdrenoMetalA530.mm umd_b/NativeAdrenoMetalA530.mm
+--- umd_a/NativeAdrenoMetalA530.mm	2026-12-23 22:45:29.163909300 +0800
++++ umd_b/NativeAdrenoMetalA530.mm	2026-12-30 15:13:11.000000000 +0800
+@@ -65,6 +65,9 @@
+     uint64_t handle;
+     uint64_t iova;
+     uint32_t last_use;
++    uint32_t surface_id;
++    bool writable;
++    bool stale;
+ };
+ 
+ struct NmGpuTransport {
+@@ -74,7 +77,7 @@
+     NmGpuBo sync_ib, sync_dst;
+     NmGpuBo control, target, source;
+     NmGpuImportEntry imports[32];
+-    uint32_t import_clock, zc_hits, zc_miss_pitch, zc_miss_other;
++    uint32_t import_clock, import_lock, zc_hits, zc_miss_pitch, zc_miss_other;
+     uint32_t draw_serial, clear_count, draw_busy, pulse_busy;
+     bool hw_ready, fill_ready, copy_ready, blend_ready;
+     bool copy_over_ready;
+@@ -131,6 +134,7 @@
+ static uint32_t g_nm_sel_log_count = 0;
+ static uint32_t g_nm_fam_log_count = 0;
+ static bool g_nm_sig_installed = false;
++static void nm_invalidate_device_import(NativeAdrenoMetalDevice *dev, uint64_t addr, uint32_t surface_id);
+ 
+ extern "C" {
+ struct nm_sigaction {
+@@ -411,7 +415,10 @@
+ - (void)didModifyRange:(MTLRegion)r { (void)r; }
+ - (NSUInteger)setPurgeableState:(NSUInteger)s { return s == 1 ? 2 : s; }
+ - (void)dealloc {
+-    if (_ownsMemory && _ptr) free(_ptr);
++    if (_ownsMemory && _ptr) {
++        nm_invalidate_device_import(_device, (uint64_t)(uintptr_t)_ptr, 0U);
++        free(_ptr);
++    }
+     if (_label) [_label release];
+     [super dealloc];
+ }
+@@ -439,6 +446,8 @@
+     NSUInteger _storageMode;
+     NSUInteger _bytesPerRow;
+     NSUInteger _bpp;
++    uint32_t _surfaceId;
++    uint64_t _lastImportAddr;
+     NSString *_label;
+ }
+ - (void *)lockBaseAddress:(NSUInteger *)outBpr;
+@@ -488,6 +497,7 @@
+         if (_surface) IOSurfaceUnlock(_surface, 0, NULL);
+         return NULL;
+     }
++    _lastImportAddr = (uint64_t)(uintptr_t)base;
+     if (outBpr) *outBpr = _bytesPerRow;
+     return base;
+ }
+@@ -509,7 +519,8 @@
+         for (NSUInteger y = 0; y < region.size.height && (region.origin.y + y) < _height; y++) {
+             uint8_t *drow = dst + (region.origin.y + y) * dstBpr + region.origin.x * bpp;
+             const uint8_t *srow = (const uint8_t *)pixelBytes + y * bytesPerRow;
+-            memcpy(drow, srow, rowBytes);
++            if (_surface) nm::copy_bytes_scalar(drow, srow, rowBytes);
++            else memcpy(drow, srow, rowBytes);
+         }
+     }
+     if (dst) [self unlockBaseAddress];
+@@ -533,7 +544,8 @@
+         for (NSUInteger y = 0; y < region.size.height && (region.origin.y + y) < _height; y++) {
+             const uint8_t *srow = src + (region.origin.y + y) * srcBpr + region.origin.x * bpp;
+             uint8_t *drow = (uint8_t *)pixelBytes + y * bytesPerRow;
+-            memcpy(drow, srow, rowBytes);
++            if (_surface) nm::copy_bytes_scalar(drow, srow, rowBytes);
++            else memcpy(drow, srow, rowBytes);
+         }
+     }
+     if (src) [self unlockBaseAddress];
+@@ -556,6 +568,7 @@
+     v->_mipmapLevelCount = _mipmapLevelCount; v->_sampleCount = _sampleCount;
+     v->_arrayLength = _arrayLength; v->_usage = _usage;
+     v->_bytesPerRow = _bytesPerRow; v->_bpp = nm_bpp_for_format(pixelFormat);
++    v->_surfaceId = _surfaceId;
+     if (v->_bpp != _bpp) v->_bytesPerRow = 0;
+     return v;
+ }
+@@ -569,6 +582,10 @@
+ }
+ 
+ - (void)dealloc {
++    if (!_owner) {
++        uint64_t addr = _lastImportAddr ? _lastImportAddr : (uint64_t)(uintptr_t)_cpuPixels;
++        if (addr || _surfaceId) nm_invalidate_device_import(_device, addr, _surfaceId);
++    }
+     if (_surface) CFRelease(_surface);
+     if (_owner) [_owner release];
+     else if (_cpuPixels) free(_cpuPixels);
+@@ -810,7 +827,7 @@
+ }
+ 
+ static nm::Image nm_image(NMA530Texture *t, void *base, size_t pitch) {
+-    return {(uint8_t *)base,t->_capacity,pitch,t->_width,t->_height,t->_pixelFormat};
++    return {(uint8_t *)base,t->_capacity,pitch,t->_width,t->_height,t->_pixelFormat,t->_surfaceId};
+ }
+ 
+ struct NmMapping {
+@@ -896,6 +913,13 @@
+     }
+     if (!stream.valid()) return;
+     style.corners=nm::perimeter(stream);
++    if (style.corners==nm::Corners::None) {
++        nm::Corners circ=nm::circular_shape(stream);
++        if (circ!=nm::Corners::None) {
++            style.corners=circ;
++            style.circular=true;
++        }
++    }
+     nm::Vertex v[6];
+     bool haveVertices=nm::read_six(stream,0,v);
+     NMA530Texture *src=e->_fragTex3;
+@@ -906,7 +930,9 @@
+             __atomic_store_n(&p->_solid,true,__ATOMIC_RELAXED);
+         if (__atomic_load_n(&p->_solid,__ATOMIC_RELAXED)) src=nil;
+     }
+-    if (style.corners==nm::Corners::Primary || (!bound && !indexSize && haveVertices && nm::signed_center(v)))
++    if (style.corners==nm::Corners::Primary ||
++        (!bound && (!src || !src->_surface) &&
++         ((haveVertices && nm::signed_center(v)) || nm::signed_unit_bounds(stream))))
+         src=nil;
+     if (!bound && src && haveVertices && count==6 && (v[0].color>>24) && !(v[0].color & 0xffffffU) &&
+         !nm::normalized_coords(v)) src=nil;
+@@ -916,7 +942,14 @@
+         // Framebuffer-fetch effects must not resample the stale full screen at (0,0).
+         const uint8_t *fx=nm_bytes(e->_fbuff[1]).element(e->_foff[1],0,128+24);
+         if (count!=6 || !haveVertices || v[0].color!=0xffffffffU || style.blend ||
+-            !fx || !colorMatrix.parse(fx+128)) return;
++            !fx || !colorMatrix.parse(fx+128)) {
++            if (count==6 && haveVertices && !style.blend && fx && v[0].color==0xbfbfbfbfU) {
++                // R53c: Light-mode UIVisualEffectView chrome material (distinct from Dark Dock 0x80808080).
++                NmMapping lightOut(dst);
++                if (lightOut.image.valid()) lightOut.image.clear(0xfff4f4f7U);
++            }
++            return;
++        }
+         src=nil;
+         style.matrix=&colorMatrix;
+     }
+@@ -1140,8 +1173,10 @@
+         NSUInteger rowBytes = sz.width * bpp;
+         for (NSUInteger y = 0; y < sz.height; y++) {
+             if ((so.y + y) >= src->_height || (do_.y + y) >= dst->_height) break;
+-            memcpy(dp + (do_.y + y) * dbpr + do_.x * bpp,
+-                   sp + (so.y + y) * sbpr + so.x * bpp, rowBytes);
++            uint8_t *drow = dp + (do_.y + y) * dbpr + do_.x * bpp;
++            const uint8_t *srow = sp + (so.y + y) * sbpr + so.x * bpp;
++            if (src->_surface || dst->_surface) nm::copy_bytes_scalar(drow, srow, rowBytes);
++            else memcpy(drow, srow, rowBytes);
+         }
+     }
+     if (dp) [dst unlockBaseAddress];
+@@ -1195,6 +1230,10 @@
+ - (instancetype)initWithAcceleratorPort:(io_service_t)port;
+ @end
+ 
++static void nm_invalidate_device_import(NativeAdrenoMetalDevice *dev, uint64_t addr, uint32_t surface_id) {
++    if (dev) nm_gpu_invalidate_import(&dev->_tr, addr, surface_id);
++}
++
+ @interface NMA530CommandBuffer : NSObject {
+ @public
+     NativeAdrenoMetalDevice *_device;
+@@ -1607,6 +1646,7 @@
+     t->_bpp = nm_bpp_for_format(t->_pixelFormat);
+     if (iosurface) {
+         t->_surface = (IOSurfaceRef)CFRetain(iosurface);
++        t->_surfaceId = IOSurfaceGetID(iosurface);
+         if (!t->_width)  t->_width  = IOSurfaceGetWidth(iosurface);
+         if (!t->_height) t->_height = IOSurfaceGetHeight(iosurface);
+         t->_capacity = IOSurfaceGetAllocSize(iosurface);
+diff -ruN umd_a/nm_a530.hpp umd_b/nm_a530.hpp
+--- umd_a/nm_a530.hpp	2026-12-23 23:17:18.176093500 +0800
++++ umd_b/nm_a530.hpp	2026-12-25 09:19:00.000000000 +0800
+@@ -73,6 +73,8 @@
+     uint64_t stamp_va=0;
+     // NDC quad bounds (-1..1 covers full viewport).
+     float x0=-1.f, y0=-1.f, x1=1.f, y1=1.f;
++    // Request NEAREST sampling for 1:1 sub-rect copies without breaking full-rect exact_copy().
++    bool nearest=false;
+ 
+     bool textured() const { return src.bo.va!=0; }
+     bool exact_copy() const {
+@@ -233,7 +235,7 @@
+             const Plane &t=j.src;
+             // A 1:1 texel copy must not filter neighboring glyph coverage
+             // when interpolated coordinates round away from pixel centers.
+-            cp(0x30,0x500000,0,0,j.exact_copy()?0x120:0x12a,0x2000,0,0);
++            cp(0x30,0x500000,0,0,(j.exact_copy() || j.nearest)?0x120:0x12a,0x2000,0,0);
+             cp(0x30,0x500000,1,0,0x0c006880,t.width|(t.height<<15),
+                0x20000002|(t.pitch<<7),t.layer_bytes()>>12,t.bo.va,0x20000,
+                0,0,0,0,0,0);
+diff -ruN umd_a/nm_a530_rect.inc umd_b/nm_a530_rect.inc
+--- umd_a/nm_a530_rect.inc	2026-12-23 23:17:18.211011700 +0800
++++ umd_b/nm_a530_rect.inc	2026-12-25 10:39:21.000000000 +0800
+@@ -19,15 +19,13 @@
+         (size_t)box.right>dst.width || (size_t)box.bottom>dst.height) return false;
+     const uint32_t w=box.right-box.left, h=box.bottom-box.top;
+     const uint32_t stride=(w+63)&~63U, pitch=stride*4;
+-    if (w>4096 || h>4096 || w*h<256 || tr.target.mapping.bytes<a530::StampBytes ||
+-        pitch*h>tr.target.mapping.bytes-a530::StampBytes ||
+-        (style.source && pitch*h>tr.source.mapping.bytes))
++    if (w>4096 || h>4096 || w*h<256 || tr.target.mapping.bytes<a530::StampBytes)
+         return false;
+     const bool tex=style.source!=nullptr;
+     const bool blend=style.blend && (tex || (tl.color>>24)!=255);
+     uint32_t sx=0,sy=0;
+     const bool scale=tex && !nm::direct_texels(style,box,tl,br,sx,sy);
+-    if (scale && (!style.source->valid() || style.source->alpha() ||
++    if (scale && (!style.source->readable() || style.source->alpha() ||
+                   style.source->width>4096 || style.source->height>4096 ||
+                   style.filter!=nm::Filter::Linear || tl.color!=~0U ||
+                   tl.x>=br.x || tl.y>=br.y || !nm::usable_uv(tl.u) || !nm::usable_uv(tl.v) ||
+@@ -35,17 +33,21 @@
+     if (!tex && blend && !(tl.color>>24)) return true;
+     NmTryLock lock(tr.draw_busy);
+     if (!lock.word || !tr.fill_ready || (tex && !tr.copy_ready) ||
+-        (blend && !tr.blend_ready) || (tex && blend && !scale && !tr.copy_over_ready) ||
+-        (scale && !tr.scale_ready[blend])) return false;
++        (blend && !tr.blend_ready) || (tex && blend && !scale && !tr.copy_over_ready)) return false;
+     uint32_t tint=nm::swizzle(tl.color,(uint32_t)dst.format);
+     // Try direct zero-copy GPU write into 64B-pitch page-aligned destination IOSurface!
+-    if (!verify && !scale && w*h>4096U && (((uintptr_t)dst.data)&4095U)==0U) {
++    // Supports solid fills, 1:1 copies/blends (NEAREST 0x120), AND hardware bilinear scaling (0x12a)
++    // via CopyVS/CopyFS without depending on the broken compute scaling path.
++    if (!verify && (!scale || !blend || tr.copy_over_ready) &&
++        w*h>4096U && (((uintptr_t)dst.data)&4095U)==0U) {
+         if ((dst.pitch & 63U) == 0U) {
+             a530::Buffer dst_bo = {};
++            uint64_t dst_handle = 0;
+             a530::Plane full_dst = {{0x40100000ULL, dst.capacity}, (uint32_t)dst.width, (uint32_t)dst.height, (uint32_t)dst.pitch};
+             const uint32_t full_layer = full_dst.min_bytes();
+             const uint64_t dst_cap_pg = (dst.capacity + 4095ULL) & ~4095ULL;
+-            if (dst_cap_pg >= full_layer && nm_gpu_import_bo(tr, (uint64_t)(uintptr_t)dst.data, dst_cap_pg, true, dst_bo)) {
++            if (dst_cap_pg >= full_layer &&
++                nm_gpu_import_bo(tr, (uint64_t)(uintptr_t)dst.data, dst_cap_pg, dst.surface_id, true, dst_bo, dst_handle)) {
+                 a530::Job zjob = {tr.control.mapping, {dst_bo, (uint32_t)dst.width, (uint32_t)dst.height, (uint32_t)dst.pitch},
+                                   {(uint32_t)box.left, (uint32_t)box.top, (uint32_t)box.right, (uint32_t)box.bottom},
+                                   tint, 0, blend};
+@@ -54,20 +56,34 @@
+                 zjob.x1 = -1.f + 2.f * (float)box.right  / (float)dst.width;
+                 zjob.y0 = -1.f + 2.f * (float)box.top    / (float)dst.height;
+                 zjob.y1 = -1.f + 2.f * (float)box.bottom / (float)dst.height;
++                zjob.nearest = !scale; // NEAREST (0x120) for 1:1 sub-rect; BILINEAR (0x12a) for scaled draws!
++                const uint64_t dst_sync_off = ((uint64_t)box.top * dst.pitch) & ~4095ULL;
++                const uint64_t dst_sync_end = (((uint64_t)box.bottom * dst.pitch) + 4095ULL) & ~4095ULL;
++                const uint64_t dst_sync_len = (dst_sync_end <= dst_cap_pg ? dst_sync_end : dst_cap_pg) - dst_sync_off;
+                 bool src_ok = true;
+-                if (tex) {
++                if (tex && !scale) {
+                     const nm::Image &src = *style.source;
+                     a530::Buffer src_bo = {};
++                    uint64_t src_handle = 0;
+                     a530::Plane full_src = {{0x40100000ULL, src.capacity}, (uint32_t)src.width, (uint32_t)src.height, (uint32_t)src.pitch};
+-                    if ((((uintptr_t)src.data)&4095U)==0U && (src.pitch & 255U)==0U &&
+-                        src.format==dst.format && tl.color==~0U && src.capacity >= full_src.layer_bytes() &&
+-                        nm_gpu_import_bo(tr, (uint64_t)(uintptr_t)src.data, src.capacity, false, src_bo)) {
+-                        zjob.src = {src_bo, (uint32_t)src.width, (uint32_t)src.height, (uint32_t)src.pitch};
+-                        zjob.u0 = (float)sx / (float)src.width;
+-                        zjob.u1 = (float)(sx + w) / (float)src.width;
+-                        zjob.v0 = (float)sy / (float)src.height;
+-                        zjob.v1 = (float)(sy + h) / (float)src.height;
+-                    } else {
++                    const uint64_t src_cap_pg = (src.capacity + 4095ULL) & ~4095ULL;
++                    bool used_src_zc = false;
++                    if (!src.half_rgba() && (((uintptr_t)src.data)&4095U)==0U && (src.pitch & 255U)==0U &&
++                        src.format==dst.format && tl.color==~0U && src_cap_pg >= full_src.layer_bytes() &&
++                        nm_gpu_import_bo(tr, (uint64_t)(uintptr_t)src.data, src_cap_pg, src.surface_id, false, src_bo, src_handle)) {
++                        const uint64_t src_sync_off = ((uint64_t)sy * src.pitch) & ~4095ULL;
++                        const uint64_t src_sync_end = (((uint64_t)(sy + h) * src.pitch) + 4095ULL) & ~4095ULL;
++                        const uint64_t src_sync_len = (src_sync_end <= src_cap_pg ? src_sync_end : src_cap_pg) - src_sync_off;
++                        if (nm_gpu_cache_sync_handle(tr, src_handle, src_cap_pg, src_sync_off, src_sync_len)) {
++                            zjob.src = {src_bo, (uint32_t)src.width, (uint32_t)src.height, (uint32_t)src.pitch};
++                            zjob.u0 = (float)sx / (float)src.width;
++                            zjob.u1 = (float)(sx + w) / (float)src.width;
++                            zjob.v0 = (float)sy / (float)src.height;
++                            zjob.v1 = (float)(sy + h) / (float)src.height;
++                            used_src_zc = true;
++                        }
++                    }
++                    if (!used_src_zc) {
+                         zjob.src = {tr.source.mapping, w, h, pitch};
+                         const uint32_t slayer = zjob.src.layer_bytes();
+                         if (slayer <= tr.source.mapping.bytes) {
+@@ -81,13 +97,74 @@
+                             src_ok = false;
+                         }
+                     }
++                } else if (scale) {
++                    const nm::Image &src = *style.source;
++                    const uint32_t sw = (uint32_t)src.width, sh = (uint32_t)src.height;
++                    const float zdu = (br.u - tl.u) / (float)(br.x - tl.x);
++                    const float zdv = (br.v - tl.v) / (float)(br.y - tl.y);
++                    float zu0 = (sw == 1U) ? 0.f : (tl.u + ((float)box.left   * 256.f - (float)tl.x) * zdu) / (float)sw;
++                    float zu1 = (sw == 1U) ? 1.f : (tl.u + ((float)box.right  * 256.f - (float)tl.x) * zdu) / (float)sw;
++                    float zv0 = (sh == 1U) ? 0.f : (tl.v + ((float)box.top    * 256.f - (float)tl.y) * zdv) / (float)sh;
++                    float zv1 = (sh == 1U) ? 1.f : (tl.v + ((float)box.bottom * 256.f - (float)tl.y) * zdv) / (float)sh;
++                    auto snap01 = [](float &v) {
++                        if (v < 0.f && v > -1e-4f) v = 0.f;
++                        else if (v > 1.f && v < 1.0001f) v = 1.f;
++                    };
++                    snap01(zu0); snap01(zu1); snap01(zv0); snap01(zv1);
++                    const bool flip_x = (zu0 > zu1);
++                    const bool flip_y = (zv0 > zv1);
++                    if (flip_x) { zu0 = 1.f - zu0; zu1 = 1.f - zu1; }
++                    if (flip_y) { zv0 = 1.f - zv0; zv1 = 1.f - zv1; }
++                    if (zu0 >= 0.f && zu0 < zu1 && zu1 <= 1.f && zv0 >= 0.f && zv0 < zv1 && zv1 <= 1.f) {
++                        bool used_src_zc = false;
++                        if (!flip_x && !flip_y && !src.half_rgba() && (((uintptr_t)src.data)&4095U)==0U &&
++                            (src.pitch & 255U)==0U && src.format==dst.format) {
++                            a530::Buffer src_bo = {};
++                            uint64_t src_handle = 0;
++                            a530::Plane full_src = {{0x40100000ULL, src.capacity}, sw, sh, (uint32_t)src.pitch};
++                            const uint64_t src_cap_pg = (src.capacity + 4095ULL) & ~4095ULL;
++                            if (src_cap_pg >= full_src.layer_bytes() &&
++                                nm_gpu_import_bo(tr, (uint64_t)(uintptr_t)src.data, src_cap_pg, src.surface_id, false, src_bo, src_handle)) {
++                                if (nm_gpu_cache_sync_handle(tr, src_handle, src_cap_pg, 0ULL, full_src.layer_bytes())) {
++                                    zjob.src = {src_bo, sw, sh, (uint32_t)src.pitch};
++                                    zjob.u0 = zu0; zjob.u1 = zu1; zjob.v0 = zv0; zjob.v1 = zv1;
++                                    used_src_zc = true;
++                                }
++                            }
++                        }
++                        if (!used_src_zc) {
++                            const uint32_t sstride = (sw + 63U) & ~63U, spitch = sstride * 4U;
++                            zjob.src = {tr.source.mapping, sw, sh, spitch};
++                            const uint32_t slayer = zjob.src.layer_bytes();
++                            if (slayer <= tr.source.mapping.bytes) {
++                                for (uint32_t y=0; y<sh; ++y) {
++                                    const uint32_t sy_i = flip_y ? (sh - 1U - y) : y;
++                                    for (uint32_t x=0; x<sw; ++x) {
++                                        const uint32_t sx_i = flip_x ? (sw - 1U - x) : x;
++                                        tr.source.cpu[y*sstride+x] = nm::swizzle(src.read(sx_i, sy_i), (uint32_t)dst.format);
++                                    }
++                                }
++                                zjob.u0 = zu0; zjob.u1 = zu1; zjob.v0 = zv0; zjob.v1 = zv1;
++                                src_ok = nm_gpu_cache_sync(tr, tr.source, 0, slayer);
++                            } else {
++                                src_ok = false;
++                            }
++                        }
++                    } else {
++                        src_ok = false;
++                    }
+                 }
+-                if (src_ok) {
++                if (src_ok && nm_gpu_cache_sync_handle(tr, dst_handle, dst_cap_pg, dst_sync_off, dst_sync_len)) {
++#if defined(__aarch64__)
+                     __asm__ volatile("dsb sy" ::: "memory");
++#else
++                    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++#endif
+                     const uint32_t fence = nm_execute(tr, zjob, false);
+                     if (fence) {
+-                        if (++tr.zc_hits <= 32U)
+-                            nm_send_note(tr.connect, 0x47355a43U /* G5ZC */, (w<<16)|h, (uint32_t)dst.pitch, (uint32_t)(dst_bo.va >> 12), blend?1U:0U);
++                        (void)nm_gpu_cache_sync_handle(tr, dst_handle, dst_cap_pg, dst_sync_off, dst_sync_len);
++                        if (++tr.zc_hits <= 48U)
++                            nm_send_note(tr.connect, 0x47355a43U /* G5ZC */, (w<<16)|h, (uint32_t)dst.pitch, (uint32_t)(dst_bo.va >> 12), (blend?1U:0U)|(scale?2U:0U));
+                         result.written = (size_t)w * h;
+                         result.changed = (size_t)w * h;
+                         result.first = dst.read(box.left, box.top);
+@@ -102,6 +179,9 @@
+             nm_send_note(tr.connect, 0x47355a4dU /* G5ZM */, 1U, (w<<16)|h, (uint32_t)dst.pitch, (uint32_t)dst.capacity);
+         }
+     }
++    if (scale && (!style.source->valid() || !tr.scale_ready[blend])) return false;
++    if (pitch*h>tr.target.mapping.bytes-a530::StampBytes ||
++        (tex && !scale && pitch*h>tr.source.mapping.bytes)) return false;
+     a530::Job job={tr.control.mapping,{tr.target.mapping,w,h,pitch},{0,0,w,h},tint,0,blend};
+     if (tex) job.src={tr.source.mapping,w,h,pitch};
+     const uint32_t layer=job.dst.layer_bytes();
+diff -ruN umd_a/nm_a530_transport.inc umd_b/nm_a530_transport.inc
+--- umd_a/nm_a530_transport.inc	2026-12-23 18:54:07.016085600 +0800
++++ umd_b/nm_a530_transport.inc	2026-12-25 09:30:05.000000000 +0800
+@@ -41,30 +41,133 @@
+ }
+ 
+ 
++static inline void nm_dsb_sy() {
++#if defined(__aarch64__)
++    __asm__ volatile("dsb sy" ::: "memory");
++#else
++    __atomic_thread_fence(__ATOMIC_SEQ_CST);
++#endif
++}
++static inline void nm_yield() {
++#if defined(__aarch64__)
++    __asm__ volatile("yield" ::: "memory");
++#endif
++}
++
++struct NmSpinLock {
++    uint32_t *word;
++    explicit NmSpinLock(uint32_t &busy) : word(&busy) {
++        while (__atomic_exchange_n(word, 1U, __ATOMIC_ACQUIRE)) nm_yield();
++    }
++    ~NmSpinLock() { __atomic_store_n(word, 0U, __ATOMIC_RELEASE); }
++    NmSpinLock(const NmSpinLock &) = delete;
++    NmSpinLock &operator=(const NmSpinLock &) = delete;
++};
++
++static bool nm_gpu_cache_sync_handle(NmGpuTransport &tr, uint64_t handle, uint64_t total_bytes,
++                                     uint64_t offset, uint64_t bytes) {
++    if (!tr.connect || !handle || offset > total_bytes ||
++        bytes > total_bytes - offset) return false;
++    if (!bytes) return true;
++    NmAbiBoCacheSync req={handle,offset,bytes};
++    size_t n=0;
++    return IOConnectCallStructMethod(tr.connect,NATIVE_ADRENO_METHOD_BO_CACHE_SYNC,
++                                     &req,sizeof req,nullptr,&n)==0;
++}
++
++static void nm_gpu_invalidate_import(NmGpuTransport *tr, uint64_t cpu_addr, uint32_t surface_id) {
++    if (!tr || !tr->connect || (!cpu_addr && !surface_id)) return;
++    uint64_t to_free[32];
++    uint32_t free_n = 0;
++    {
++        NmSpinLock lock(tr->import_lock);
++        const bool gpu_busy = __atomic_load_n(&tr->draw_busy, __ATOMIC_ACQUIRE) != 0U;
++        for (int i = 0; i < 32; ++i) {
++            NmGpuImportEntry &e = tr->imports[i];
++            if (!e.handle) continue;
++            const bool match_addr = cpu_addr && e.cpu_addr == cpu_addr;
++            const bool match_sid  = surface_id && e.surface_id == surface_id;
++            if (!match_addr && !match_sid) continue;
++            if (gpu_busy) {
++                /* Defer BO_FREE until next draw-locked import so in-flight SMMU mappings stay valid. */
++                e.stale = true;
++            } else {
++                to_free[free_n++] = e.handle;
++                e = {};
++            }
++        }
++    }
++    for (uint32_t i = 0; i < free_n; ++i) {
++        NmAbiBoFree fr = {to_free[i]};
++        size_t n = 0;
++        IOConnectCallStructMethod(tr->connect, NATIVE_ADRENO_METHOD_BO_FREE, &fr, sizeof fr, nullptr, &n);
++    }
++}
++
++// Caller holds tr.draw_busy (no GPU draw in flight), so freeing stale/evicted handles is safe.
+ static bool nm_gpu_import_bo(NmGpuTransport &tr, uint64_t cpu_addr, uint64_t raw_bytes,
+-                             bool writable, a530::Buffer &out_buf) {
++                             uint32_t surface_id, bool writable,
++                             a530::Buffer &out_buf, uint64_t &out_handle) {
++    out_buf = {};
++    out_handle = 0;
+     if (!tr.connect || !cpu_addr || !raw_bytes || (cpu_addr & 4095ULL)) return false;
+     const uint64_t bytes = (raw_bytes + 4095ULL) & ~4095ULL;
+-    const uint32_t tick = ++tr.import_clock;
+-    int empty_idx = -1, lru_idx = 0;
+-    for (int i = 0; i < 32; ++i) {
+-        NmGpuImportEntry &e = tr.imports[i];
+-        if (e.handle && e.cpu_addr == cpu_addr && e.bytes == bytes) {
+-            e.last_use = tick;
+-            out_buf = {e.iova, e.bytes};
+-            return out_buf.valid();
++    uint64_t stale_handles[32];
++    uint32_t stale_n = 0;
++    int slot = -1;
++    {
++        NmSpinLock lock(tr.import_lock);
++        const uint32_t tick = ++tr.import_clock;
++        int empty_idx = -1, lru_idx = -1, conflict_idx = -1;
++        for (int i = 0; i < 32; ++i) {
++            NmGpuImportEntry &e = tr.imports[i];
++            if (!e.handle) {
++                if (empty_idx < 0) empty_idx = i;
++                continue;
++            }
++            if (e.stale) {
++                stale_handles[stale_n++] = e.handle;
++                e = {};
++                if (empty_idx < 0) empty_idx = i;
++                continue;
++            }
++            const bool same_addr = (e.cpu_addr == cpu_addr);
++            const bool same_sid  = (surface_id != 0U && e.surface_id == surface_id);
++            if (same_addr && e.bytes == bytes && e.surface_id == surface_id && (!writable || e.writable)) {
++                e.last_use = tick;
++                out_buf = {e.iova, e.bytes};
++                out_handle = e.handle;
++                // Keep sweeping to retire any deferred stale entries, then return below.
++                slot = -2;
++                continue;
++            }
++            if (same_addr || same_sid) {
++                // Evict stale VA reuse, resized mapping, changed surface_id, or RO->RW permission upgrade.
++                stale_handles[stale_n++] = e.handle;
++                e = {};
++                if (conflict_idx < 0) conflict_idx = i;
++                if (empty_idx < 0) empty_idx = i;
++                continue;
++            }
++            if (lru_idx < 0 || e.last_use < tr.imports[lru_idx].last_use)
++                lru_idx = i;
++        }
++        if (slot != -2) {
++            slot = (conflict_idx >= 0) ? conflict_idx : (empty_idx >= 0 ? empty_idx : lru_idx);
++            if (slot >= 0 && tr.imports[slot].handle) {
++                stale_handles[stale_n++] = tr.imports[slot].handle;
++                tr.imports[slot] = {};
++            }
+         }
+-        if (!e.handle && empty_idx < 0) empty_idx = i;
+-        if (e.handle && tr.imports[lru_idx].handle && e.last_use < tr.imports[lru_idx].last_use)
+-            lru_idx = i;
+-    }
+-    int slot = (empty_idx >= 0) ? empty_idx : lru_idx;
+-    if (tr.imports[slot].handle) {
+-        NmAbiBoFree fr = {tr.imports[slot].handle};
++    }
++    for (uint32_t i = 0; i < stale_n; ++i) {
++        NmAbiBoFree fr = {stale_handles[i]};
+         size_t n = 0;
+         IOConnectCallStructMethod(tr.connect, NATIVE_ADRENO_METHOD_BO_FREE, &fr, sizeof fr, nullptr, &n);
+-        tr.imports[slot] = {};
+     }
++    if (slot == -2) return out_buf.valid() && out_handle != 0;
++    if (slot < 0) return false;
++
+     NmAbiBoImport imp = {cpu_addr, bytes};
+     NmAbiBoAllocReply rep = {};
+     size_t n = sizeof rep;
+@@ -85,30 +188,48 @@
+         IOConnectCallStructMethod(tr.connect, NATIVE_ADRENO_METHOD_BO_FREE, &fr, sizeof fr, nullptr, &n);
+         return false;
+     }
+-    tr.imports[slot] = {cpu_addr, bytes, rep.handle, mapped.iova, tick};
++    {
++        NmSpinLock lock(tr.import_lock);
++        const uint32_t tick = ++tr.import_clock;
++        tr.imports[slot] = {cpu_addr, bytes, rep.handle, mapped.iova, tick, surface_id, writable, false};
++    }
+     out_buf = buf;
++    out_handle = rep.handle;
+     return true;
+ }
+ 
+ static void nm_gpu_close(NmGpuTransport &tr) {
++    if (!tr.connect) return;
++    __atomic_store_n(&tr.hw_ready,false,__ATOMIC_RELEASE);
++    uint64_t to_free[32];
++    int n_free = 0;
++    {
++        NmSpinLock guard(tr.import_lock);
++        for (int i = 0; i < 32; ++i) {
++            if (tr.imports[i].handle) {
++                to_free[n_free++] = tr.imports[i].handle;
++                tr.imports[i] = {};
++            }
++        }
++    }
++    for (int i = 0; i < n_free; ++i) {
++        NmAbiBoFree fr = {to_free[i]};
++        size_t n = 0;
++        IOConnectCallStructMethod(tr.connect, NATIVE_ADRENO_METHOD_BO_FREE, &fr, sizeof fr, nullptr, &n);
++    }
+     NmGpuBo *bos[]={&tr.source,&tr.target,&tr.control,&tr.sync_dst,&tr.sync_ib};
+     for (NmGpuBo *bo:bos) {
+         if (bo->cpu)
+             IOConnectUnmapMemory64(tr.connect,bo->token,nm_mach_task_self(),(mach_vm_address_t)bo->cpu);
+     }
+-    // clientClose releases all remaining BOs, including partial allocations.
++    // clientClose releases all remaining BOs (staging/control/sync and any partial allocations).
+     IOServiceClose(tr.connect);
+     tr.connect=0;
+ }
+ 
+ static bool nm_gpu_cache_sync(NmGpuTransport &tr, const NmGpuBo &bo,
+                               uint64_t offset, uint64_t bytes) {
+-    if (!tr.connect || !bo.handle || offset > bo.mapping.bytes ||
+-        bytes > bo.mapping.bytes - offset) return false;
+-    NmAbiBoCacheSync req={bo.handle,offset,bytes};
+-    size_t n=0;
+-    return IOConnectCallStructMethod(tr.connect,NATIVE_ADRENO_METHOD_BO_CACHE_SYNC,
+-                                     &req,sizeof req,nullptr,&n)==0;
++    return nm_gpu_cache_sync_handle(tr, bo.handle, bo.mapping.bytes, offset, bytes);
+ }
+ 
+ struct NmTryLock {
+@@ -138,7 +259,7 @@
+     sub.buffers[0]={ib.handle,ib.mapping.va,words*4U};
+     NmAbiSubmitReply rep={};
+     size_t n=sizeof rep;
+-    __asm__ volatile("dsb sy" ::: "memory");
++    nm_dsb_sy();
+     kern_return_t kr=IOConnectCallStructMethod(tr.connect,NATIVE_ADRENO_METHOD_SUBMIT,
+                                                 &sub,sizeof sub,&rep,&n);
+     if (kr || n!=sizeof rep || !rep.fence) {
+@@ -149,7 +270,7 @@
+     n=0;
+     kr=IOConnectCallStructMethod(tr.connect,NATIVE_ADRENO_METHOD_WAIT_FENCE,
+                                   &wait,sizeof wait,nullptr,&n);
+-    __asm__ volatile("dsb sy" ::: "memory");
++    nm_dsb_sy();
+     if (kr) {
+         nm_stop_gpu(tr,6,(uint32_t)kr,(uint32_t)rep.fence,words);
+         return 0;
+@@ -193,8 +314,8 @@
+     if (!fence) return 0;
+     // A CP_MEM_WRITE fence may arrive before all store events have drained.
+     for (uint32_t i=0;i<65536U && (status[16]!=job.stamp || status[2]!=0x55556666U);++i)
+-        __asm__ volatile("yield" ::: "memory");
+-    __asm__ volatile("dsb sy" ::: "memory");
++        nm_yield();
++    nm_dsb_sy();
+     if (status[16]!=job.stamp || status[0]!=0x11112222U ||
+         status[1]!=0x33334444U || status[2]!=0x55556666U) {
+         nm_stop_gpu(tr,8,job.stamp,fence,status[16]);
+@@ -272,8 +393,31 @@
+     NmTryLock lock(tr.draw_busy);
+     if (!lock.word || !tr.fill_ready) return false;
+     uint32_t w=(uint32_t)dst.width, h=(uint32_t)dst.height;
+-    uint32_t pitch=(4*w+255)&~255U;
+     uint32_t c=nm::swizzle(argb,(uint32_t)dst.format);
++    // Direct zero-copy GPU clear for page-aligned 64B-pitch destinations (avoids 9+ MiB staging copyback).
++    if (w*h>4096U && (((uintptr_t)dst.data)&4095U)==0U && (dst.pitch&63U)==0U) {
++        a530::Plane full_dst={{0x40100000ULL,dst.capacity},w,h,(uint32_t)dst.pitch};
++        const uint32_t full_layer=full_dst.min_bytes();
++        const uint64_t dst_cap_pg=(dst.capacity+4095ULL)&~4095ULL;
++        a530::Buffer dst_bo={};
++        uint64_t dst_handle=0;
++        if (dst_cap_pg>=full_layer &&
++            nm_gpu_import_bo(tr,(uint64_t)(uintptr_t)dst.data,dst_cap_pg,dst.surface_id,true,dst_bo,dst_handle)) {
++            a530::Job zjob={tr.control.mapping,{dst_bo,w,h,(uint32_t)dst.pitch},{0,0,w,h},c,0,false};
++            zjob.stamp_va=tr.target.mapping.va;
++            if (zjob.dst.valid(false,false) && zjob.control.disjoint(zjob.dst.bo) &&
++                nm_gpu_cache_sync_handle(tr,dst_handle,dst_cap_pg,0,full_layer)) {
++                uint32_t fence=nm_execute(tr,zjob,false);
++                if (fence) {
++                    (void)nm_gpu_cache_sync_handle(tr,dst_handle,dst_cap_pg,0,full_layer);
++                    if (++tr.clear_count<=16)
++                        nm_send_note(tr.connect,0x4735434cU /* G5CL */,(w<<16)|h,c,fence,1U);
++                    return true;
++                }
++            }
++        }
++    }
++    uint32_t pitch=(4*w+255)&~255U;
+     a530::Job job={tr.control.mapping,{tr.target.mapping,w,h,pitch},{0,0,w,h},c,0,false};
+     if (!job.dst.valid(false)) return false;
+     const uint32_t layer=job.dst.layer_bytes();
+@@ -286,12 +430,9 @@
+     if (++tr.clear_count<=16)
+         nm_send_note(tr.connect,0x4735434cU /* G5CL */,(w<<16)|h,c,fence,0);
+     for (uint32_t y=0;y<h;++y) {
+-        const volatile uint32_t *srcRow=pixels+y*pitch/4;
++        const uint32_t *srcRow=(const uint32_t *)(pixels+y*pitch/4);
+         uint8_t *dstRow=dst.data+y*dst.pitch;
+-        for (uint32_t x=0;x<w;++x) {
+-            uint32_t value=srcRow[x];
+-            memcpy(dstRow+x*4,&value,4);
+-        }
++        nm::store_row_scalar(dstRow,srcRow,(int)w);
+     }
+     return true;
+ }
+diff -ruN umd_a/nm_quad.hpp umd_b/nm_quad.hpp
+--- umd_a/nm_quad.hpp	2026-12-23 18:54:06.958614700 +0800
++++ umd_b/nm_quad.hpp	2026-12-30 14:52:36.000000000 +0800
+@@ -122,6 +122,7 @@
+ struct Image {
+     uint8_t *data;
+     size_t capacity, pitch, width, height, format;
++    uint32_t surface_id = 0;
+ 
+     bool alpha() const { return format == 1 || format == 10; }
+     bool half_rgba() const { return format == 115; }
+@@ -167,21 +168,28 @@
+         if (!valid()) return;
+         if (!alpha() && width<=2048) {
+             const uint32_t raw=swizzle(c,(uint32_t)format);
+-            uint32_t fill_row[2048];
+-            for (size_t x=0; x<width; ++x) fill_row[x]=raw;
+             for (size_t y=0; y<height; ++y) {
+-                volatile uint32_t *p32 = (volatile uint32_t *)(data + y * pitch);
+-                if ((((uintptr_t)p32) & 7U) == 0U) {
++                uint8_t *row = data + y * pitch;
++                if ((((uintptr_t)row) & 7U) == 0U) {
+                     const uint64_t r64 = (uint64_t)raw | ((uint64_t)raw << 32);
+-                    volatile uint64_t *p64 = (volatile uint64_t *)p32;
++                    volatile uint64_t *p64 = (volatile uint64_t *)row;
+                     size_t i = 0, n64 = width >> 1;
+                     for (; i + 4 <= n64; i += 4) {
+                         p64[i] = r64; p64[i+1] = r64; p64[i+2] = r64; p64[i+3] = r64;
+                     }
+                     for (; i < n64; ++i) p64[i] = r64;
+-                    if (width & 1U) p32[width - 1] = raw;
+-                } else {
++                    if (width & 1U) ((volatile uint32_t *)row)[width - 1] = raw;
++                } else if ((((uintptr_t)row) & 3U) == 0U) {
++                    volatile uint32_t *p32 = (volatile uint32_t *)row;
+                     for (size_t x=0; x<width; ++x) p32[x] = raw;
++                } else {
++                    volatile uint8_t *b = row;
++                    for (size_t x=0; x<width; ++x) {
++                        b[x*4]   = (uint8_t)(raw & 0xffU);
++                        b[x*4+1] = (uint8_t)((raw >> 8) & 0xffU);
++                        b[x*4+2] = (uint8_t)((raw >> 16) & 0xffU);
++                        b[x*4+3] = (uint8_t)((raw >> 24) & 0xffU);
++                    }
+                 }
+             }
+             return;
+@@ -315,6 +323,94 @@
+     return Corners::None;
+ }
+ 
++// Recognize circular/capsule buttons & UISwitch tracks using signed-unit
++// coordinates (-1..1) across count==6, 24, or 36 vertex streams.
++// Never matches widget interiors (|u|=0.774) or 48-index squircles.
++static inline bool near_unit(float x, int sign) {
++    float d = x - (float)sign;
++    return (d < 0.0f ? -d : d) <= 0.005f;
++}
++static inline bool signed_corner_near(const Vertex &v, int x, int y, bool secondary) {
++    return near_unit(secondary ? v.s : v.u, x) && near_unit(secondary ? v.t : v.v, y);
++}
++static inline Corners circular_shape(const Stream &stream) {
++    if (!stream.valid()) return Corners::None;
++    if (stream.count == 6) {
++        Vertex v[6];
++        if (!read_six(stream, 0, v)) return Corners::None;
++        int32_t x0 = v[0].x, y0 = v[0].y, x1 = x0, y1 = y0;
++        for (int i = 1; i < 6; ++i) {
++            x0 = smaller(x0, v[i].x); x1 = larger(x1, v[i].x);
++            y0 = smaller(y0, v[i].y); y1 = larger(y1, v[i].y);
++        }
++        if (x0 >= x1 || y0 >= y1) return Corners::None;
++        const Vertex *p[4] = {};
++        for (int i = 0; i < 6; ++i) {
++            if ((v[i].x != x0 && v[i].x != x1) || (v[i].y != y0 && v[i].y != y1)) return Corners::None;
++            int k = (v[i].x == x1) + 2 * (v[i].y == y1);
++            p[k] = v + i;
++        }
++        if (!p[0] || !p[1] || !p[2] || !p[3]) return Corners::None;
++        for (int dir = 0; dir < 2; ++dir) {
++            if (signed_corner_near(*p[0], -1, -1, dir) && signed_corner_near(*p[1], 1, -1, dir) &&
++                signed_corner_near(*p[2], -1, 1, dir) && signed_corner_near(*p[3], 1, 1, dir))
++                return dir ? Corners::Secondary : Corners::Primary;
++        }
++        return Corners::None;
++    }
++    if ((stream.count == 24 || stream.count == 36 || stream.count == 54) && stream.indexSize) {
++        for (int dir = 0; dir < 2; ++dir) {
++            bool hit[4] = {};
++            int hits = 0;
++            for (size_t q = 0; q < stream.count; q += 6) {
++                Vertex v[6];
++                if (!read_six(stream, q, v)) return Corners::None;
++                for (int i = 0; i < 6; ++i) {
++                    if (signed_corner_near(v[i], -1, -1, dir) && !hit[0]) { hit[0] = true; ++hits; }
++                    if (signed_corner_near(v[i],  1, -1, dir) && !hit[1]) { hit[1] = true; ++hits; }
++                    if (signed_corner_near(v[i], -1,  1, dir) && !hit[2]) { hit[2] = true; ++hits; }
++                    if (signed_corner_near(v[i],  1,  1, dir) && !hit[3]) { hit[3] = true; ++hits; }
++                }
++            }
++            if (hits == 4) return dir ? Corners::Secondary : Corners::Primary;
++        }
++    }
++    return Corners::None;
++}
++
++static inline bool is_outer_corner_quad(const Stream &stream, size_t offset, Corners c) {
++    if (c == Corners::None) return false;
++    bool secondary = (c == Corners::Secondary);
++    Vertex v[6];
++    if (!read_six(stream, offset, v)) return false;
++    for (int i = 0; i < 6; ++i) {
++        float x = secondary ? v[i].s : v[i].u;
++        float y = secondary ? v[i].t : v[i].v;
++        float ax = x < 0.0f ? -x : x;
++        float ay = y < 0.0f ? -y : y;
++        if (ax >= 0.99f && ay >= 0.99f) return true;
++    }
++    return false;
++}
++
++// True when a stream carries signed-unit coordinates spanning both negative
++// and positive quadrants (e.g. rounded rects, circles, capsules, outlines),
++// so a stale non-surface A8 glyph texture must never be sampled.
++static inline bool signed_unit_bounds(const Stream &stream) {
++    if (!stream.valid() || stream.count > 60) return false;
++    float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
++    for (size_t i = 0; i < stream.count; ++i) {
++        Vertex v;
++        if (!decode(stream.at(i), v)) return false;
++        if (!(v.u >= -1.01f && v.u <= 1.01f && v.v >= -1.01f && v.v <= 1.01f)) return false;
++        if (v.u < min_u) min_u = v.u;
++        if (v.u > max_u) max_u = v.u;
++        if (v.v < min_v) min_v = v.v;
++        if (v.v > max_v) max_v = v.v;
++    }
++    return (min_u < -0.5f && max_u > 0.5f && min_v < -0.5f && max_v > 0.5f);
++}
++
+ // 20F66's framebuffer-fetch color pass packs a column-major half3x3
+ // and a half3 offset at byte 128 of fragment buffer 1. Only take the
+ // saturation form (equal row sums of one), never unrelated uniforms.
+@@ -353,6 +449,7 @@
+ struct Style {
+     const Image *source = nullptr;
+     Corners corners = Corners::None;
++    bool circular = false;
+     uint32_t writeMask = 15;
+     bool blend = true;
+     bool tint = true;
+@@ -485,7 +582,12 @@
+     return true;
+ }
+ 
+-static inline uint32_t coverage(float s, float t, float scale) {
++static inline uint32_t coverage(float s, float t, float scale, bool circular=false) {
++    if (circular) {
++        // Exact unit-disk signed distance approximation (1 px AA bevel) without libm.
++        float d = 1.0f - (s*s + t*t);
++        return byte(d * (scale * 0.75f) + 0.5f);
++    }
+     // Approximate the continuous corner using its signed unit coordinates.
+     // The 20F66 interior corners are around (+/-0.774, +/-0.774).
+     float d = 1.0f - s*s*magnitude(s) - t*t*magnitude(t);
+@@ -536,7 +638,7 @@
+             if (style.corners != Corners::None) {
+                 const float sx=a.s+u*(b.s-a.s)+v*(c.s-a.s);
+                 const float sy=a.t+u*(b.t-a.t)+v*(c.t-a.t);
+-                const uint32_t alpha=coverage(sx,sy,scale);
++                const uint32_t alpha=coverage(sx,sy,scale,style.circular);
+                 if (!alpha) continue;
+                 color=modulate(color,alpha*0x01010101U);
+             }
+@@ -646,6 +748,26 @@
+         }
+     }
+ }
++__attribute__((noinline, unused)) static void copy_bytes_scalar(uint8_t *dst_ptr, const uint8_t *src_ptr, size_t bytes) {
++    if (!bytes || !dst_ptr || !src_ptr) return;
++    size_t i = 0;
++    if (((((uintptr_t)dst_ptr) | ((uintptr_t)src_ptr)) & 7U) == 0U) {
++        volatile uint64_t *d64 = (volatile uint64_t *)dst_ptr;
++        const volatile uint64_t *s64 = (const volatile uint64_t *)src_ptr;
++        size_t n64 = bytes >> 3;
++        for (size_t j = 0; j < n64; ++j) d64[j] = s64[j];
++        i = n64 << 3;
++    } else if (((((uintptr_t)dst_ptr) | ((uintptr_t)src_ptr)) & 3U) == 0U) {
++        volatile uint32_t *d32 = (volatile uint32_t *)dst_ptr;
++        const volatile uint32_t *s32 = (const volatile uint32_t *)src_ptr;
++        size_t n32 = bytes >> 2;
++        for (size_t j = 0; j < n32; ++j) d32[j] = s32[j];
++        i = n32 << 2;
++    }
++    volatile uint8_t *d8 = (volatile uint8_t *)dst_ptr;
++    const volatile uint8_t *s8 = (const volatile uint8_t *)src_ptr;
++    for (; i < bytes; ++i) d8[i] = s8[i];
++}
+ static inline bool linear_resolve(const Image &dst, const Image &src,
+                                   Bounds b, const Vertex &tl, float du, float dv,
+                                   bool blend, Result &r, bool track_changed = true) {
+@@ -674,8 +796,7 @@
+             if (cached_y[1]==sy) return row_buf[1];
+             int slot=sy&1;
+             const uint8_t *sp=src.data+(size_t)sy*src.pitch;
+-            const size_t nbytes=src.width*4;
+-            memcpy(row_buf[slot],sp,nbytes);
++            load_row_scalar(row_buf[slot],sp,(int)src.width);
+             cached_y[slot]=sy;
+             return row_buf[slot];
+         };
+@@ -751,7 +872,6 @@
+         uint32_t dst_row[2048];
+         int first=0x7fffffff,last=-1;
+         uint32_t written=0, changed=0;
+-        const size_t row_bytes=(size_t)width*4;
+         for (int y=b.top;y<b.bottom;++y) {
+             const unsigned yy=coord(tl.v+(y*256+128-tl.y)*dv,src.height);
+             const unsigned fy=yy&511;
+@@ -875,8 +995,77 @@
+     }
+     unsigned shared=tri[0]&tri[1];
+     if (shared!=9 && shared!=6) return false;
+-    if (p[0]->u!=p[2]->u || p[1]->u!=p[3]->u || p[0]->v!=p[1]->v || p[2]->v!=p[3]->v)
++    if (p[0]->u!=p[2]->u || p[1]->u!=p[3]->u || p[0]->v!=p[1]->v || p[2]->v!=p[3]->v) {
++        // 90-degree rotated 1D texture (e.g. 256x1 RGBA16Float vertical status/wallpaper gradient):
++        // transpose into a 1xN column so GPU hardware bilinear (and scalar fallback) can render it.
++        if (style.source && style.source->height==1 && style.source->width<=4096 &&
++            !style.source->alpha() && !style.matrix && style.filter==Filter::Linear &&
++            p[0]->color==0xffffffffU && color_mask(style.writeMask)==0xffffffffU && !dst.alpha() &&
++            p[0]->u==p[1]->u && p[2]->u==p[3]->u && p[0]->v==p[2]->v && p[1]->v==p[3]->v &&
++            usable_uv(p[0]->u) && usable_uv(p[2]->u)) {
++            const Image &src=*style.source;
++            const size_t sw=src.width;
++            uint32_t lut[4096];
++            for (size_t i=0;i<sw;++i) lut[i]=swizzle(src.read(i,0),(uint32_t)dst.format);
++            Image tsrc{(uint8_t *)lut,sw*4,4,1,sw,dst.format};
++            Style tstyle=style;
++            tstyle.source=&tsrc;
++            Vertex ttl=*p[0], tbr=*p[3];
++            ttl.u=0.f; ttl.v=p[0]->u;
++            tbr.u=1.f; tbr.v=p[2]->u;
++            if (tstyle.raster && tstyle.backend &&
++                tstyle.raster(tstyle.backend,dst,box,ttl,tbr,tstyle,result)) return true;
++            const int width=box.right-box.left;
++            if (width>0 && width<=2048) {
++                const float dv=(p[2]->u-p[0]->u)/(float)(y1-y0);
++                uint32_t dst_row[2048], fill_row[2048];
++                uint32_t written=0, changed=0, first_c=0, last_c=0;
++                bool have_first=false;
++                for (int y=box.top;y<box.bottom;++y) {
++                    const float ty=limit_texel(p[0]->u+(y*256+128-y0)*dv-0.5f,sw);
++                    const size_t k=(size_t)ty;
++                    const uint32_t f=(uint32_t)((ty-(float)k)*256.0f+0.5f);
++                    const uint32_t c=f?interpolate(lut[k],lut[k+1<sw?k+1:k],f):lut[k];
++                    const uint32_t a=c>>24;
++                    if (style.blend && !a) continue;
++                    uint8_t *out=dst.data+(size_t)y*dst.pitch+(size_t)box.left*4;
++                    if (!style.blend || a==255U) {
++                        for (int i=0;i<width;++i) fill_row[i]=c;
++                        if (dst.surface_id!=0U) {
++                            store_row_scalar(out,fill_row,width);
++                            changed+=(uint32_t)width;
++                        } else {
++                            load_row_scalar(dst_row,out,width);
++                            for (int i=0;i<width;++i) changed+=(dst_row[i]!=c);
++                            store_row_scalar(out,fill_row,width);
++                        }
++                        if (!have_first) { have_first=true; first_c=c; }
++                        last_c=c;
++                    } else {
++                        load_row_scalar(dst_row,out,width);
++                        for (int i=0;i<width;++i) {
++                            const uint32_t prev=dst_row[i];
++                            const uint32_t nc=over(c,prev);
++                            dst_row[i]=nc;
++                            changed+=(prev!=nc);
++                        }
++                        store_row_scalar(out,dst_row,width);
++                        if (!have_first) { have_first=true; first_c=dst_row[0]; }
++                        last_c=dst_row[width-1];
++                    }
++                    written+=(uint32_t)width;
++                }
++                result.written=written;
++                result.changed=changed;
++                if (have_first) {
++                    result.first=swizzle(first_c,(uint32_t)dst.format);
++                    result.last=swizzle(last_c,(uint32_t)dst.format);
++                }
++                return true;
++            }
++        }
+         return false;
++    }
+     if (style.raster && style.backend &&
+         style.raster(style.backend,dst,box,*p[0],*p[3],style,result)) return true;
+     const float du=(p[1]->u-p[0]->u)/(float)(x1-x0);
+@@ -890,15 +1079,26 @@
+         const int width=box.right-box.left, height=box.bottom-box.top;
+         if (style.blend && !alpha) return true;
+         if ((!style.blend || alpha==255U) && width<=2048) {
+-            // R18: write-only burst memcpy for opaque solid fills (flags=0x60004).
++            // R18: write-only burst scalar fill for WC IOSurface; track exact changed count on CPU buffers.
+             const uint32_t raw=swizzle(tint,(uint32_t)dst.format);
+             uint32_t fill_row[2048];
+             for (int i=0;i<width;++i) fill_row[i]=raw;
+-            const size_t row_bytes=(size_t)width*4;
+-            for (int y=box.top;y<box.bottom;++y)
+-                store_row_scalar(dst.data+(size_t)y*dst.pitch+(size_t)box.left*4,fill_row,width);
++            uint32_t changed=0;
++            if (dst.surface_id != 0U) {
++                for (int y=box.top;y<box.bottom;++y)
++                    store_row_scalar(dst.data+(size_t)y*dst.pitch+(size_t)box.left*4,fill_row,width);
++                changed=(uint32_t)(width*height);
++            } else {
++                uint32_t dst_row[2048];
++                for (int y=box.top;y<box.bottom;++y) {
++                    uint8_t *out=dst.data+(size_t)y*dst.pitch+(size_t)box.left*4;
++                    load_row_scalar(dst_row,out,width);
++                    for (int i=0;i<width;++i) changed+=(dst_row[i]!=raw);
++                    store_row_scalar(out,fill_row,width);
++                }
++            }
+             result.written=(uint32_t)(width*height);
+-            result.changed=result.written;
++            result.changed=changed;
+             result.first=result.last=tint;
+             return true;
+         }
+@@ -906,7 +1106,6 @@
+             // R18: L1-cached row blend for translucent solid fills (flags=0x60005 w1=0).
+             const uint32_t raw=swizzle(tint,(uint32_t)dst.format);
+             uint32_t dst_row[2048];
+-            const size_t row_bytes=(size_t)width*4;
+             uint32_t changed=0;
+             uint32_t first_c=0, last_c=0;
+             for (int y=box.top;y<box.bottom;++y) {
+@@ -984,10 +1183,14 @@
+     if (!(style.writeMask & 15)) return batch;
+     const Bounds clip=clipped(dst,scissor);
+     for (size_t n=0;n<stream.count;n+=6) {
+-        // Only the four corner groups need the curve. The four straight
+-        // edges use the same UV interpolation but have full coverage.
++        // Only the four corner groups need the curve. The straight edges and
++        // 9-slice interior use full coverage.
+         Style piece=style;
+-        if (n >= 24) piece.corners=Corners::None;
++        if (stream.count==54 && style.corners!=Corners::None) {
++            if (!is_outer_corner_quad(stream,n,style.corners)) piece.corners=Corners::None;
++        } else if (n >= 24) {
++            piece.corners=Corners::None;
++        }
+         Quad q=draw_quad(dst,clip,stream,n,piece);
+         if (q.status==Status::Invalid) ++batch.invalid;
+         else if (q.status==Status::Empty) ++batch.empty;

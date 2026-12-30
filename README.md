@@ -7,7 +7,18 @@ build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-30 (R52: MSM8996 v3.1 4-Core Kryo Uniform SMP 4/4 Online + SPI-IPI + `11.6×` Faster Live-APFS `Calculator` & `2.74×` UFS 4K IOPS)
+## Current checkpoint — 2026-12-30 (R53: UI Circular/9-Slice Capsule Polish & Zero-Daemon Live-APFS `Clock` + `Contacts` Launch)
+
+Real-hardware volatile RAM boots on G0345D (`flash: false`, strictly read-only XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT/partition edits) now render **crisp anti-aliased circular buttons and 9-slice capsules with zero ghost glyphs** and launch authentic **`Calculator`**, **`Clock` (`MobileTimer`)**, and **`Contacts` (`MobileAddressBook`)** live from APFS in zero-daemon mode:
+
+- **UMD circular/9-slice capsule fix (`NativeAdrenoMetal`)**: Added `Style::circular`, libm-free disk AA `coverage()`, `6/24/36/54`-vertex `circular_shape()` support, and stale `_fragTex3` (`A8` glyph texture) clearing before circular/capsule solid draws, eliminating ghost glyphs on `Calculator` buttons and `Display & Brightness` `UISwitch` tracks (`tests/test_quads.cpp` ASan/UBSan + Mesa PASS).
+- **Zero-daemon 4-app APFS staging & Row-2 input**: Table-driven `kG53StagedApps[]` / `g53_stage_apfs_app()` stage `Calculator.app`, `Compass.app`, `Contacts.app`, and `MobileTimer.app` live from `/mnt/os/private/var/staged_system_apps/` via APFS + DECMPFS Zlib (`fw_links=21`, blocking `PlugIns`/`XPCServices`); added Row-2 tap commands `'8'`/`'9'`/`'0'`, automated `UsbRam.c` CPG CRC pin sync (`0x4294b000U / 0xb50829eaU`), and pinned Page 1 `DefaultIconState*.plist`.
+- **Verified silicon runs (`R53a`–`R53d`, golden `9c21b23d...`)**: `r53c` verified Home (`6:57` + green ⚡, live analog `Clock` + `Contacts`), crisp AA `Calculator` + pill `0`, and clean `Display & Brightness` `UISwitch` tracks; `r53d` launched **`MobileTimer[23]`** (`World Clock` + 4-tab bar) and **`Contacts[30]`** (light-mode `Back` + rounded search capsule), `0` panics, clean automatic return to `fastboot`.
+- **Known non-blocking caveats**: `Display & Brightness` top nav bar remains black; `Compass.app` stages (`comp_rc=0`) but is filtered by MobileGestalt capability checks; `Contacts.app` body is intentionally empty without `contactsd`; `backboardd` respawns cleanly on `OS_REASON_JETSAM` after ~266–276 s of multi-app switching.
+
+See the [R53 UI polish & native apps milestone summary, drivers, UMD sources, tests & patches](diagnostics/ios16-20F66-r53/README.md).
+
+## Previous checkpoint — 2026-12-30 (R52: MSM8996 v3.1 4-Core Kryo Uniform SMP 4/4 Online + SPI-IPI + `11.6×` Faster Live-APFS `Calculator` & `2.74×` UFS 4K IOPS)
 
 Real-hardware volatile RAM boots on G0345D (`flash: false`, strictly read-only XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT/partition edits) now run full iOS 16.5 (`20F66`) on **all 4/4 Kryo cores (2×Silver + 2×Gold) under uniform XNU `PSET_SMP`** with clean automatic return to `fastboot`:
 

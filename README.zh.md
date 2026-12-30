@@ -6,7 +6,18 @@
 20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
 尚未完成完整图形界面启动。
 
-## 最新实机里程碑：2026-12-30（R52：MSM8996 v3.1 四核 Kryo 4/4 全核 SMP + SPI-IPI 自动回退 + 完整 APFS 4 核基准）
+## 最新实机里程碑：2026-12-30（R53：UI 圆形/胶囊 9-slice 抗锯齿与残影清除 + 零守护进程原生 `Clock` / `Contacts` 实机拉起）
+
+G0345D 纯易失性内存引导（`flash: false`、XNU UFS 强制只读 `wr=0`、零 PMIC 写电压、零 GPT/分区修改）现已实现 **圆形按钮与 9-slice 胶囊抗锯齿零残影渲染**，并在零守护进程模式下从 APFS 实时拉起原厂 **`Calculator`**、**`Clock`（`MobileTimer`）** 与 **`Contacts`（`MobileAddressBook`）**：
+
+- **UMD 圆形/胶囊 9-slice 修复（`NativeAdrenoMetal`）**：新增 `Style::circular`、无 libm 圆形抗锯齿 `coverage()`、`6/24/36/54` 顶点 `circular_shape()` 支持，并在纯色圆形/胶囊绘制前清除残留非表面 `_fragTex3`（`A8` 字形纹理），彻底消除 `Calculator` 按键与 `Display & Brightness` `UISwitch` 轨道残影（`tests/test_quads.cpp` ASan/UBSan + Mesa 全过）。
+- **零守护进程四应用 APFS 物化与第二行触控**：表驱动 `kG53StagedApps[]` / `g53_stage_apfs_app()` 从 `/mnt/os/private/var/staged_system_apps/` 经 APFS + DECMPFS Zlib 实时物化 `Calculator.app`、`Compass.app`、`Contacts.app`、`MobileTimer.app`（`fw_links=21`，严禁 `PlugIns`/`XPCServices`）；新增第二行点击命令 `'8'`/`'9'`/`'0'`、自动同步 `UsbRam.c` CPG CRC 引脚（`0x4294b000U / 0xb50829eaU`）并固定第一页桌面布局。
+- **实机验证（`R53a`–`R53d`，黄金镜像 `9c21b23d...`）**：`r53c` 实证 Home（`6:57` + 绿色充电 ⚡、实时模拟 `Clock` + `Contacts`）、锐利抗锯齿 `Calculator` 与零残影 `UISwitch` 轨道；`r53d` 实机拉起 **`MobileTimer[23]`**（`World Clock` + 底部 4 标签栏）与 **`Contacts[30]`**（浅色 `Back` + 圆角搜索栏胶囊），`0` panic、自动返回 `fastboot`。
+- **已知非阻塞细节**：`Display & Brightness` 顶部导航栏仍为黑底；`Compass.app` 已物化（`comp_rc=0`）但被 MobileGestalt 能力校验过滤未上桌面；无 `contactsd` 故 `Contacts` 主体为空；连续多应用切换约 266–276 s 后 `backboardd` 触发 `OS_REASON_JETSAM` 并自动重启。
+
+详见 [R53 UI 视觉精修与原生应用里程碑摘要、驱动源码、UMD 源码、测试与补丁](diagnostics/ios16-20F66-r53/README.md)。
+
+## 既往里程碑：2026-12-30（R52：MSM8996 v3.1 四核 Kryo 4/4 全核 SMP + SPI-IPI 自动回退 + 完整 APFS 4 核基准）
 
 G0345D 纯易失性内存引导（`flash: false`、XNU UFS 强制只读 `wr=0`、零 PMIC 写电压、零 GPT/分区修改）现已实现 **4/4 全核 Kryo（2×Silver + 2×Gold）统一 `PSET_SMP`** 稳定运行完整 iOS 16.5（`20F66`），并支持多核安全自动返回 `fastboot`：
 

@@ -3,6 +3,16 @@
 Updated 2026-12-30. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0.
 
+## R53 UI Polish & Zero-Daemon Native Apps (`Clock`, `Contacts`) checkpoint: 2026-12-30
+
+Volatile RAM boots on G0345D (`flash: false`, strictly RO XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT edits) now render crisp anti-aliased circular/capsule controls with zero ghost glyphs and launch authentic `Calculator`, `Clock` (`MobileTimer`), and `Contacts` (`MobileAddressBook`) live from APFS in zero-daemon mode:
+
+- **UMD circular/9-slice capsule fix (`nm_quad.hpp`, `NativeAdrenoMetalA530.mm`)**: Added `Style::circular`, libm-free disk AA `coverage()`, `circular_shape()` supporting `6/24/36/54`-vertex 9-slice capsules, and stale `_fragTex3` (`A8` glyph texture) clearing before circular/capsule solid draws, eliminating ghost glyphs on `Calculator` buttons and `Settings -> Display & Brightness` `UISwitch` tracks.
+- **Zero-daemon 4-app APFS staging & Row-2 touch**: Table-driven `kG53StagedApps[]` and `g53_stage_apfs_app()` stage `Calculator.app`, `Compass.app`, `Contacts.app`, and `MobileTimer.app` live via APFS + DECMPFS Zlib (`fw_links=21`, blocking `PlugIns`/`XPCServices`, zero `/Applications/` wildcard); added Row-2 tap commands `'8'`/`'9'`/`'0'`, automated `UsbRam.c` CPG CRC pin sync (`0x4294b000U / 0xb50829eaU`), and pinned Page 1 `DefaultIconState*.plist`.
+- **Verified silicon runs (`R53a`–`R53d`, golden `9c21b23d...`)**: `r53c` verified Home (live analog `Clock` + `Contacts`), crisp AA `Calculator`, and clean `Display & Brightness` `UISwitch` tracks; `r53d` launched **`MobileTimer[23]`** (`World Clock` + 4-tab bar) and **`Contacts[30]`** (light-mode `Back` + rounded search capsule) with `swaps=141 blits=150`, `0` panics, and clean return to `fastboot`.
+- **Known non-blocking observations**: `Display & Brightness` top nav bar remains black despite `0xbfbfbfbfU && !style.blend` clear; `Compass.app` stages (`comp_rc=0`) but is filtered from Home Screen by SpringBoard/MobileGestalt capability checks; `Contacts.app` body is intentionally empty without `contactsd`; `backboardd[9]` hits `OS_REASON_JETSAM` and respawns cleanly after ~266–276 s of multi-app switching.
+- See [R53 UI polish & native apps summary, drivers, UMD sources, tests & patches](../diagnostics/ios16-20F66-r53/README.md).
+
 ## R52 4-Core Kryo SMP (`cpu0..cpu3`) & Live-APFS Benchmark checkpoint: 2026-12-30
 
 Volatile RAM boots on G0345D (`flash: false`, strictly RO XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT edits) now run full iOS 16.5 (`20F66`) on **4/4 Kryo cores (2×Silver + 2×Gold) under uniform XNU `PSET_SMP`**:
