@@ -7,7 +7,23 @@ build 20F66 / Darwin 22.5.0.
 This is an experimental source prerelease, not an installable iOS distribution
 or a complete iOS UI boot.
 
-## Current checkpoint — 2026-12-26 (R35–R51: Native RO UFS 2.0 `276.8 MB/s`, SPMI PMIC Backlight/Buttons/Battery, Live Dual-APFS Userland `powerd`/`Calculator`/`Settings` & Kryo `CpuFreq`)
+## Current checkpoint — 2026-12-30 (R52: MSM8996 v3.1 4-Core Kryo Uniform SMP 4/4 Online + SPI-IPI + `11.6×` Faster Live-APFS `Calculator` & `2.74×` UFS 4K IOPS)
+
+Real-hardware volatile RAM boots on G0345D (`flash: false`, strictly read-only XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT/partition edits) now run full iOS 16.5 (`20F66`) on **all 4/4 Kryo cores (2×Silver + 2×Gold) under uniform XNU `PSET_SMP`** with clean automatic return to `fastboot`:
+
+- **Auto-fallback SPI-IPI (`R52a` → `R52b`)**: Confirmed MSM8996 TZ drops `ICC_SGI1R_EL1` Self-SGI 0 (`boot_ipi=0`). Implemented two-pass `g52_spi_ipi_setup()` matching UniXNU `ArmCpu.cpp`, automatically selecting **`spi_base=636`** from `GICD_TYPER=0x007f0473` (`max_intids=640`).
+- **4/4 cores `step=5` & SMP-safe reboot (`R52c`)**: Skipped duplicate `libArmCpu.a` `cpu0` registration count/`kpc_register_cpu()` in `ml_processor_register()`, promoted secondary cores to `step=5` only after verifying `sgi_rx > 0`, and added IPI core quiesce + `DWC3_DCTL.RUN_STOP` detach + pre-mapped `PS_HOLD` (with `PSCI SYSTEM_RESET` and WDT fallbacks). Verified **`[SMP-INFO] init=1 dt_cpus=4 online=4 boot_ipi=1 ipi_mode=1 spi_base=636`**, **`[SMP-XCALL] cnt=4 mask=0x0000000f`**, and `cur_cpu=3` executing live diagnostics (`538` real multi-touch events, `0` panics).
+- **Apples-to-apples live-APFS benchmark (`R52d`, reusing golden `R52c` image, vs `R50c` / `R51b`)**:
+  - `powerd[6]` spawn: **`118.14 s → 85.42 s → 75.48 s`** (`-36.1%` / `-11.6%`)
+  - `PMIC-BTN` / `backboardd`: **`122.66 s → 88.31 s → 83.48 s`** (`-31.9%` / `-5.5%`)
+  - SpringBoard first frame (`sw=1`): **`236.17 s → 190.88 s → 170.48 s`** (`-27.8%` / `-10.7%`)
+  - **`Calculator[23]` cold launch**: **`+22.28 s → +12.69 s → +1.92 s`** (`11.6×` / `6.6×` faster; full UI `+3.23 s`)
+  - **UFS `rand4k QD8`**: **`47.1 → 48.9 → 134.0 MB/s (32,715 IOPS)`** (`2.85×` / `2.74×`); `seq128k QD8` **`281.8 MB/s`**, `seq512k QD8` **`278.4 MB/s`** (`wr=0 err=0`)
+  - Dynamic 3-domain `CpuFreq` governor (`APC0`/`APC1`/`CBF`, `mode=3 ok=12 fail=0`), live dual-APFS (`powerd[6]`, `Calculator`, `Settings`, `Display & Brightness`), PMIC WLED/Buttons/Battery, and Adreno 530v3 (`G5OK 1,1,1,1`) all verified with zero regressions.
+
+See the [R52 4-core Kryo SMP milestone summary, drivers, test, portable tools & patches](diagnostics/ios16-20F66-r52/README.md).
+
+## Previous checkpoint — 2026-12-26 (R35–R51: Native RO UFS 2.0 `276.8 MB/s`, SPMI PMIC Backlight/Buttons/Battery, Live Dual-APFS Userland `powerd`/`Calculator`/`Settings` & Kryo `CpuFreq`)
 
 Real-hardware volatile RAM boots on G0345D (`flash: false`, strictly read-only XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT/partition edits) now run XNU `8796.121.2` with **16 authentic `20F66` donor kexts prelinked** (adding `apfs.kext`, `AppleEffaceableStorage`, and `AppleFSCompressionTypeZlib`), native MSM8996 storage/PMIC/clock drivers, and live dual-volume APFS userland:
 

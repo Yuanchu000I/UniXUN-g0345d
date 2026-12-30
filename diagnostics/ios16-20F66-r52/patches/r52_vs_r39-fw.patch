@@ -1,0 +1,70 @@
+diff -ruN fw_a/DarwinBootPkg/DarwinBootPkg/Driver/DarwinBoot.c fw_b/DarwinBootPkg/DarwinBootPkg/Driver/DarwinBoot.c
+--- fw_a/DarwinBootPkg/DarwinBootPkg/Driver/DarwinBoot.c	2026-12-30 11:09:56.612501140 +0800
++++ fw_b/DarwinBootPkg/DarwinBootPkg/Driver/DarwinBoot.c	2026-12-30 11:09:56.646480473 +0800
+@@ -1188,7 +1188,7 @@
+   if (Status == EFI_NOT_FOUND) {
+     CHAR16 *PackedPath = CatSPrint (NULL, L"%s.xztail", Request->KernelPath);
+     if (PackedPath == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Fail; }
+-    Status = ReadFile (Root, PackedPath, 33210440, &Image, &ImageSize);
++    Status = ReadFile (Root, PackedPath, 30359728, &Image, &ImageSize);
+     FreePool (PackedPath);
+     if (!EFI_ERROR (Status)) { Status = ExpandTail (&Image, &ImageSize); }
+   }
+diff -ruN fw_a/DarwinBootPkg/DarwinBootPkg/Driver/TailTransport.h fw_b/DarwinBootPkg/DarwinBootPkg/Driver/TailTransport.h
+--- fw_a/DarwinBootPkg/DarwinBootPkg/Driver/TailTransport.h	2026-12-30 11:09:56.625777925 +0800
++++ fw_b/DarwinBootPkg/DarwinBootPkg/Driver/TailTransport.h	2026-12-30 11:09:56.650902932 +0800
+@@ -1,20 +1,25 @@
+-/* Stage72 transport. The expected digest is from the independent host receipt. */
++/* Stage72+R45 multi-hole zero-run transport. The expected digest is from the independent host receipt. */
+ STATIC EFI_STATUS
+ ExpandTail (VOID **Image, UINTN *ImageSize)
+ {
+   STATIC CONST UINT8 Pin[32] = {
+-    0xa7,0x27,0xd5,0xd3,0x60,0xac,0x8a,0x3a,0x59,0xcc,0xd5,0x9b,0x1f,0x3f,0xce,0xb4,0x06,0x40,0x26,0xd2,0x7c,0xc3,0x92,0x49,0x44,0xfb,0x51,0x62,0x7a,0x7e,0x66,0x77};
++    0xfc,0x27,0xcf,0xbe,0x89,0x65,0xd5,0x1c,0xc9,0x9e,0xe7,0xdb,0x79,0x94,0x5c,0x5b,0x27,0xfa,0x19,0x97,0xb6,0xa1,0xca,0x5f,0xfa,0x81,0x68,0x7c,0x50,0x75,0x67,0x4d};
+   CONST UINT8 *In = *Image;
+-  UINTN Length = *ImageSize, Size, End = 0, Kept = 0, Read = 72, I;
+-  UINTN Start[3], Gap[3];
++  UINTN Length = *ImageSize, Size, Count, End = 0, Kept = 0, Read, I;
++  UINTN Start[16], Gap[16];
+   UINT8 *Out, Digest[32];
+-  if (Length != 33210440 || CompareMem (In, "XNZTAIL1", 8) != 0 ||
+-      U32 (In + 12) != 3 || CompareMem (In + 16, Pin, 32) != 0) {
++  if (Length != 30359728 || Length < 56 || CompareMem (In, "XNZTAIL1", 8) != 0 ||
++      CompareMem (In + 16, Pin, 32) != 0) {
+     return EFI_COMPROMISED_DATA;
+   }
+   Size = U32 (In + 8);
+-  if (Size != 56336384 || Size > KERNEL_LIMIT) { return EFI_BAD_BUFFER_SIZE; }
+-  for (I = 0; I < 3; I++) {
++  if (Size != 56565760 || Size > KERNEL_LIMIT) { return EFI_BAD_BUFFER_SIZE; }
++  Count = U32 (In + 12);
++  if (Count < 1 || Count > 16 || Length < 48 + Count * 8) {
++    return EFI_COMPROMISED_DATA;
++  }
++  Read = 48 + Count * 8;
++  for (I = 0; I < Count; I++) {
+     Start[I] = U32 (In + 48 + I * 8);
+     Gap[I] = U32 (In + 52 + I * 8);
+     if (Start[I] < End || Start[I] > Size || Gap[I] == 0 ||
+@@ -28,7 +33,7 @@
+   Out = AllocateZeroPool (Size);
+   if (Out == NULL) { return EFI_OUT_OF_RESOURCES; }
+   End = 0;
+-  for (I = 0; I < 3; I++) {
++  for (I = 0; I < Count; I++) {
+     CopyMem (Out + End, In + Read, Start[I] - End);
+     Read += Start[I] - End;
+     End = Start[I] + Gap[I];
+diff -ruN fw_a/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.dsc fw_b/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.dsc
+--- fw_a/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.dsc	2026-12-30 11:09:56.641339262 +0800
++++ fw_b/Platforms/Msm8996Pkg/Device/gree/g0345d/g0345d.dsc	2026-12-30 11:09:56.651781376 +0800
+@@ -20,7 +20,7 @@
+ 
+ [PcdsFixedAtBuild.common]
+   gMSM8996PkgTokenSpaceGuid.PcdG0345dPreserveInitrd|TRUE
+-  gMSM8996PkgTokenSpaceGuid.PcdG0345dInitrdCrc32|0xb163d715
++  gMSM8996PkgTokenSpaceGuid.PcdG0345dInitrdCrc32|0xbc8e5ce6
+   # DXE-only logger: allocate 128 reserved pages; no PEI HOB required.
+   gAdvLoggerPkgTokenSpaceGuid.PcdAdvancedLoggerBase|0
+   gAdvLoggerPkgTokenSpaceGuid.PcdAdvancedLoggerPages|128

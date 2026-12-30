@@ -1,7 +1,16 @@
 # G0345D port status
 
-Updated 2026-12-26. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
+Updated 2026-12-30. Target: GREE G0345D / MSM8996, iPhone iOS 16.5 build
 20F66 / Darwin 22.5.0.
+
+## R52 4-Core Kryo SMP (`cpu0..cpu3`) & Live-APFS Benchmark checkpoint: 2026-12-30
+
+Volatile RAM boots on G0345D (`flash: false`, strictly RO XNU UFS `wr=0`, zero PMIC voltage writes, zero GPT edits) now run full iOS 16.5 (`20F66`) on **4/4 Kryo cores (2×Silver + 2×Gold) under uniform XNU `PSET_SMP`**:
+
+- **Auto-fallback SPI-IPI (`R52a`–`R52b`)**: Confirmed MSM8996 TZ drops `ICC_SGI1R_EL1` Self-SGI 0 (`boot_ipi=0`). Implemented two-pass `g52_spi_ipi_setup()` matching UniXNU `ArmCpu.cpp`, automatically selecting **`spi_base=636`** from `GICD_TYPER=0x007f0473` (`max_intids=640`).
+- **4/4 cores `step=5` & SMP-safe reboot (`R52c`)**: Added `g52_re_register_boot` in `ml_processor_register()` to skip duplicate `libArmCpu.a` `cpu0` registration count/`kpc_register_cpu()`, promoted secondary cores to `step=5` only after verifying `sgi_rx > 0`, and added IPI core quiesce + `DWC3_DCTL.RUN_STOP` detach + pre-mapped `PS_HOLD` (with `PSCI SYSTEM_RESET` and WDT fallbacks). Verified `[SMP-INFO] init=1 dt_cpus=4 online=4 boot_ipi=1 ipi_mode=1 spi_base=636`, `[SMP-XCALL] cnt=4 mask=0x0000000f`, `cur_cpu=3`, `538` real multi-touch events, `0` panics, and clean automatic return to `fastboot`.
+- **Apples-to-apples live-APFS benchmark (`R52d`, vs `R50c` / `R51b`)**: `powerd[6]` **`118.14s → 85.42s → 75.48s`**, `PMIC-BTN` **`122.66s → 88.31s → 83.48s`**, SpringBoard first frame **`236.17s → 190.88s → 170.48s`**, **`Calculator[23]` cold launch `+22.28s → +12.69s → +1.92s` (`11.6×` / `6.6×`)**, UFS `rand4k QD8` **`47.1 → 48.9 → 134.0 MB/s (32,715 IOPS, 2.74×)`**, `seq128k QD8` **`281.8 MB/s`**, `seq512k QD8` **`278.4 MB/s`**, 3-domain dynamic `CpuFreq` governor `mode=3 ok=12 fail=0`, zero regressions across PMIC/APFS/Adreno 530v3/UI.
+- See [R52 4-core Kryo SMP summary, drivers, test, tools & patches](../diagnostics/ios16-20F66-r52/README.md).
 
 ## R35–R51 Native UFS 2.0, SPMI PMIC, Live Dual-APFS Userland & Kryo `CpuFreq` checkpoint: 2026-12-26
 

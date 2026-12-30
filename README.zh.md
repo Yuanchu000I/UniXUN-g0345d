@@ -6,7 +6,23 @@
 20F66 / Darwin 22.5.0。这是实验性源码预发布，不是可安装的 iOS 发行版，
 尚未完成完整图形界面启动。
 
-## 最新实机里程碑：2026-12-26（R35–R51：只读 UFS 2.0 `276.8 MB/s`、SPMI PMIC 真硬件背光/按键/电池、双卷 APFS 原厂 `powerd`/`Calculator`/`Settings` 与 Kryo `CpuFreq` 调频）
+## 最新实机里程碑：2026-12-30（R52：MSM8996 v3.1 四核 Kryo 4/4 全核 SMP + SPI-IPI 自动回退 + 完整 APFS 4 核基准）
+
+G0345D 纯易失性内存引导（`flash: false`、XNU UFS 强制只读 `wr=0`、零 PMIC 写电压、零 GPT/分区修改）现已实现 **4/4 全核 Kryo（2×Silver + 2×Gold）统一 `PSET_SMP`** 稳定运行完整 iOS 16.5（`20F66`），并支持多核安全自动返回 `fastboot`：
+
+- **SPI-IPI 自动回退（`R52a` → `R52b`）**：实证 MSM8996 TZ 丢弃 `ICC_SGI1R_EL1` Self-SGI 0（`boot_ipi=0`），对标 UniXNU `ArmCpu.cpp` 实现双阶段 `g52_spi_ipi_setup()`，依据 `GICD_TYPER=0x007f0473`（`max_intids=640`）自动选中 **`spi_base=636`**。
+- **4/4 全核 `step=5` 与 SMP 安全复位（`R52c`）**：在 `ml_processor_register()` 跳过内置 `libArmCpu.a` 对 `cpu0` 的重复计数与 `kpc_register_cpu()`，改为确认 `sgi_rx > 0` 后晋升 `step=5`；`'F'` 复位前通过 IPI 停核进 `wfi`、拉低 `DWC3_DCTL.RUN_STOP` 断开 USB，再执行预映射 `PS_HOLD` 复位（带 `PSCI SYSTEM_RESET` 与 WDT 回退）。实测 **`[SMP-INFO] init=1 dt_cpus=4 online=4 boot_ipi=1 ipi_mode=1 spi_base=636`**、**`[SMP-XCALL] cnt=4 mask=0x0000000f`**，`cur_cpu=3` 已在真实调度内核诊断（`538` 次实机触控，`0` panic）。
+- **同口径完整 APFS 用户态 4 核基准（`R52d`，复用黄金 `R52c` 镜像，对比 `R50c` / `R51b`）**：
+  - `powerd[6]` spawn：**`118.14 s → 85.42 s → 75.48 s`**（`-36.1%` / `-11.6%`）
+  - `PMIC-BTN` / `backboardd`：**`122.66 s → 88.31 s → 83.48 s`**（`-31.9%` / `-5.5%`）
+  - SpringBoard 首帧（`sw=1`）：**`236.17 s → 190.88 s → 170.48 s`**（`-27.8%` / `-10.7%`）
+  - **`Calculator[23]` 冷启**：**`+22.28 s → +12.69 s → +1.92 s`**（**`11.6×` / `6.6×` 提速**，首帧 `+3.23 s`）
+  - **UFS `rand4k QD8`**：**`47.1 → 48.9 → 134.0 MB/s (32,715 IOPS)`**（**`2.85×` / `2.74×`**）；`seq128k QD8` **`281.8 MB/s`**、`seq512k QD8` **`278.4 MB/s`**（`wr=0 err=0`）
+  - 三域联动 `CpuFreq` 动态调度器（`APC0`/`APC1`/`CBF`, `mode=3 ok=12 fail=0`）、双 APFS 实时用户态（`powerd[6]` / `Calculator` / `Settings` / `Display & Brightness`）、PMIC 与 Adreno 530v3 全部零回归通过。
+
+详见 [R52 四核 Kryo SMP 里程碑摘要、驱动源码、单元测试、便携工具与补丁](diagnostics/ios16-20F66-r52/README.md)。
+
+## 既往里程碑：2026-12-26（R35–R51：只读 UFS 2.0 `276.8 MB/s`、SPMI PMIC 真硬件背光/按键/电池、双卷 APFS 原厂 `powerd`/`Calculator`/`Settings` 与 Kryo `CpuFreq` 调频）
 
 G0345D 纯易失性内存引导（`flash: false`、XNU UFS 强制只读 `wr=0`、零 PMIC 写电压、零 GPT/分区修改）现已基于 XNU `8796.121.2` + **16 个原版 `20F66` donor kext 预链接**（新增 `apfs.kext`、`AppleEffaceableStorage`、`AppleFSCompressionTypeZlib`）打通原生存储、PMIC、实时双卷 APFS 用户态与 Kryo 调频：
 
